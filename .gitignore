@@ -1,0 +1,68 @@
+# ---- NVIDIA / game binaries: never commit (not ours to redistribute) ----
+sdk284/
+**/PhysXCore*.dll
+**/PhysXCooking*.dll
+**/PhysXDevice*.dll
+**/PhysXLoader.dll.orig*
+**/cudart*.dll
+**/physxcudart*.dll
+**/NxCharacter*.dll
+**/APEX*.dll
+
+# ---- build output (ship these through GitHub Releases instead) ----
+*.obj
+!assets/3d/*.obj
+*.exp
+*.lib
+*.pdb
+*.ilk
+*.exe
+dist/
+loader/PhysXLoader.dll
+loader/PhysXLoader.dll.*
+loader/par_sound.res
+*.dll.before_*
+tools/UnhobbleX/*.png
+
+# ---- run / scratch output ----
+scripts/results/
+scripts/mode_switch_test.exe
+playground/build/
+*.log
+*.jsonl
+*.cdb
+cdb_*.txt
+ctl_out.txt
+fps_out.txt
+ui_out.txt
+
+# ---- local config ----
+physx_par.txt
+par_nofps.txt
+par_nocloth.txt
+par_nosph.txt
+par_overlay.txt
+par_trace.txt
+par_prof.txt
+*.user
+.vs/
+__pycache__/
+*.pyc
+
+# game config / save backups made while testing
+tools/window-backups/
+
+# ---- third-party demo download ----
+CryostasisTechDemo/
+
+# ---- secrets ----
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.p12
+*.key
+
+# ---- the old PhysX version of the mini-game: kept locally as its own project, not part of the repository ----
+physx-playground/
