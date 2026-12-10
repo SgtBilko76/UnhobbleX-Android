@@ -66,3 +66,7 @@ CryostasisTechDemo/
 
 # ---- the old PhysX version of the mini-game: kept locally as its own project, not part of the repository ----
 physx-playground/
+# The panel's own data folder (settings, benchmark runs), created next to UnhobbleX.exe
+UnhobbleX-data/
+# The release build's loader version (tools/release.py writes it in its own build tree)
+loader/par_release_version.h

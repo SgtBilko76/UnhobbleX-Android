@@ -266,7 +266,7 @@ function Invoke-Scene([string]$GameId, [string]$Id) {
             # 'gpu' replays with the hook off; whether the game is on the GPU is the NVIDIA setting's
             $modes = @($ReplayModes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ } | ForEach-Object { if ($_ -eq 'gpu') { 'off' } else { $_ } })
             foreach ($mode in $modes) { if ($mode -notin @('off', 'collision', 'all', 'enhanced')) { throw "Unknown replay mode: $mode" } }
-            $root = if (Test-Path -LiteralPath (Join-Path $UxRoot 'minisim')) { Join-Path $UxRoot 'minisim\results' } else { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX\benchmarks' }
+            $root = if (Test-Path -LiteralPath (Join-Path $UxRoot 'minisim')) { Join-Path $UxRoot 'minisim\results' } else { Join-Path $(if($env:UNHOBBLEX_DATA){$env:UNHOBBLEX_DATA}else{Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX'}) 'benchmarks' }
             $series = Join-Path $root ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-bl2-demo-' + $scene.Route.ToLowerInvariant())
             for ($i = 0; $i -lt $modes.Count; $i++) {
                 $label = @{ off = 'off'; collision = 'collision'; all = 'exact'; enhanced = 'enhanced' }[$modes[$i]]

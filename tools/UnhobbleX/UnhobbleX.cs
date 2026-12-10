@@ -1441,7 +1441,7 @@ namespace UnhobbleX
             public int BudgetMode, BudgetFixed=70, BudgetFps=60;      // Physics budget: 0 adaptive / 1 fixed, fixed cloth effort %, adaptive target FPS
         }
         internal static string SettingsPathOverride = null;
-        static string ProfilePath { get { return SettingsPathOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UnhobbleX", "panel-settings.json"); } }
+        static string ProfilePath { get { return SettingsPathOverride ?? DataFolder.In("panel-settings.json"); } }
         // Threads per game (GameId -> count), and the count shown while no game is connected.
         readonly Dictionary<string,int> gameThreads=new Dictionary<string,int>();int waitingThreads=Installer.DefaultThreads();
         int ThreadsForGame(int game){int saved;return gameThreads.TryGetValue(game.ToString(),out saved)?saved:CpuTopology.DefaultThreadsFor(game);}
@@ -2839,6 +2839,7 @@ namespace UnhobbleX
                     if (!ownsStartupGate) { MessageBox.Show("Another control panel is starting. Try opening it again shortly.","UnhobbleX"); Environment.ExitCode=1; return; }
                     if (!LaunchGuard.Prepare()) { Environment.ExitCode=1; return; }
                     if (Array.IndexOf(args,"--prepare-launch") >= 0) return;
+                    if (!DataFolder.CheckAtStartup()) { Environment.ExitCode=1; return; }
                     RunPanel(args);
                 }
                 finally { ReleaseStartupGate(); }
@@ -2886,7 +2887,8 @@ namespace UnhobbleX
                 using (var bmp = new Bitmap(f.Width, f.Height)) { f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height)); bmp.Save(shot, System.Drawing.Imaging.ImageFormat.Png); }
                 return;
             }
-            Application.Run(f);
+            try { Application.Run(f); }
+            finally { SceneLauncher.RemoveAdminCopy(); }
         }
     }
 }

@@ -1,4 +1,6 @@
-// Per-user shortcuts, shared with Shortcuts.cs. No game INI edits or protocol offsets.
+// The user's shortcuts, shared with Shortcuts.cs. No game INI edits or protocol offsets.
+// The panel keeps them in its own data folder and copies them next to this loader (or the mini-game's exe) as unhobblex_shortcuts.txt,
+// so the game never looks outside its own folder. No file: the default keys.
 #ifndef PAR_SHORTCUTS_H
 #define PAR_SHORTCUTS_H
 #include <windows.h>
@@ -23,9 +25,12 @@ static __inline unsigned par_shortcut(int action)
     if (!pk_loaded || (DWORD)(now-pk_check)>=500) {
         static wchar_t path[32768]; char text[2048]; DWORD n=0;
         pk_loaded=1; pk_check=now;
-        DWORD len=GetEnvironmentVariableW(L"LOCALAPPDATA",path,32768);
-        if(len && len+40<32768) {
-            wcscat_s(path,32768,L"\\UnhobbleX\\shortcuts.txt");
+        static int have_path; HMODULE self=NULL;
+        if(!have_path && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCWSTR)(const void*)&pk_check,&self)) {
+            DWORD len=GetModuleFileNameW(self,path,32768-64); wchar_t *slash=len && len<32768-64 ? wcsrchr(path,L'\\') : NULL;
+            if(slash) {wcscpy_s(slash+1,32768-(size_t)(slash+1-path),L"unhobblex_shortcuts.txt");have_path=1;}
+        }
+        if(have_path) {
             HANDLE file=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,NULL,OPEN_EXISTING,0,NULL);
             if(file!=INVALID_HANDLE_VALUE) {
                 if(ReadFile(file,text,sizeof(text)-1,&n,NULL) && n<sizeof(text)-1) {

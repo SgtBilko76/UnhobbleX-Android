@@ -6,7 +6,7 @@ The public export deliberately contains exactly these two Markdown guides. Histo
 
 ## Build
 
-Use Windows with Visual Studio 2022 and the Desktop development with C++ workload. The loader is 32-bit native code; the WinForms panel targets .NET Framework 4.x and uses Windows PowerShell for its embedded scripts. Development and release validation have concentrated on Windows 11.
+Use Windows with Visual Studio 2022 and the Desktop development with C++ workload. The loader is 32-bit native code; the WinForms panel targets .NET Framework 4.x and uses Windows PowerShell for its scene and setup scripts. Development and release validation have concentrated on Windows 11.
 
 From the source root:
 
@@ -24,7 +24,7 @@ No NVIDIA SDK or game binaries are needed to build the public application. The S
 | --- | --- |
 | `loader/` | Native loader, core-specific hooks, scheduling, effects bridges, telemetry and overlay. |
 | `tools/UnhobbleX/` | Panel, game discovery/setup, mode logic, scenes and benchmarks. |
-| `SceneCatalog.json` and `scripts/` | Scene definitions, setup/launch helpers and recorded demo takes embedded in the panel (required source even though end users run one EXE), plus the few synthetic regression tests the release checks run. |
+| `SceneCatalog.json` and `scripts/` | Scene definitions, setup/launch helpers and recorded demo takes; the release ships them in `UnhobbleX-files` next to the panel, plus the few synthetic regression tests the release checks run. |
 | `assets/` | Reviewed icon, logo and sound inputs. |
 | `release/` | Explicit source allowlist and package verification helpers. |
 
@@ -32,15 +32,24 @@ Core identities and safeguards live in the native handlers and `tools/UnhobbleX/
 
 The README's compatibility table is the public support statement. Update it when core coverage, validation status, modes, installation behavior or hotkeys change. Do not copy claims from older private audits into a release without reconciling later results.
 
+## Where UnhobbleX keeps its files
+
+The panel keeps everything of its own in `UnhobbleX-data` next to `UnhobbleX.exe` (`tools/UnhobbleX/DataFolder.cs`): panel settings, keyboard shortcuts, the custom game folder list, benchmark runs and test-scene backups. Deleting the UnhobbleX folder removes all of it. At startup the panel warns when it runs from the temp folder (straight from inside the ZIP) or from a folder it can't write to.
+
+- `UNHOBBLEX_DATA` overrides the location. The panel sets it for itself, so every script it starts writes to the same folder. Scripts run on their own fall back to `%LOCALAPPDATA%\UnhobbleX`; set `UNHOBBLEX_DATA` to that folder to share one data folder between a development panel and standalone scripts.
+- The in-game loader and the mini-game read custom keys from `unhobblex_shortcuts.txt` in their own folder (`loader/par_shortcuts.h`). The panel copies it into every game with UnhobbleX set up when the keys change, at setup and when it refreshes the game list; Remove deletes it.
+- The panel embeds only its icon and sounds. It never writes programs or scripts out of itself, because Windows Defender's machine-learning detection flagged a build that did (a "dropper" pattern). The loader, the scene scripts and the mini-game ship as plain files in `UnhobbleX-files` next to the exe, in this repository's own layout (`loader/`, `scripts/`, `tools/`, `playground/build/`, `assets/`). `AppFiles` in `DataFolder.cs` finds that folder, or, for a panel built in a checkout (`tools/UnhobbleX` or `dist`), the repository root above it. `tools/release.py` builds the folder: the scene files are the `SceneFiles` list in `Scenes.cs` plus `scripts/takes/*.json`, and the mini-game files are `MINIGAME_FILES`.
+- A panel running as administrator copies the scene scripts into an administrators-only `%ProgramData%\UnhobbleX` and runs them from there, so another program can't swap them, and deletes that copy when it closes.
+
 ## Mini-game tab
 
 The panel's fifth tab, **Mini-game**, hosts a native OpenGL physics playground as a child of the tab or in its own window. It runs on [Jolt](https://github.com/jrouwe/JoltPhysics) for rigid bodies and collision. Water and cloth use this project's own CPU code. The mini-game runs without PhysX or another installed game. The source is in `playground/standalone/`, with the build files and shared water solver in `playground/independent/`. To build it, use CMake, Ninja and Visual Studio. CMake fetches Jolt at the pinned commit. The Windows build links the Visual C++ runtime statically so the mini-game can launch without a separate Visual C++ Redistributable installation.
 
-The tab shows one state at a time: ready, preparing, starting, playing (in the tab or in a separate window), closing, closed, or the reason it cannot start (not included in this build, not built yet in a checkout, or another install, test scene or benchmark is running).
+The tab shows one state at a time: ready, starting, playing (in the tab or in a separate window), closing, closed, or the reason it cannot start (not included in this build, not built yet in a checkout, or another install, test scene or benchmark is running).
 
 It runs in one of two ways.
 
-- **End users:** the game and its content are embedded in the panel as `MiniGame.*` resources. `MiniGamePackage` (`tools/UnhobbleX/MiniGame.cs`) stages them in `%LOCALAPPDATA%\UnhobbleX\minigame-independent`, together with Jolt's licence, on first play and starts the game directly, with no PowerShell and no source checkout. Delete that folder to remove the copy.
+- **End users:** the game and its content ship in `UnhobbleX-files` (`playground\build\` for the exe and its models, `assets\` for the arena, icon and Jolt's licence). `MiniGamePackage` (`tools/UnhobbleX/MiniGame.cs`) starts the game where it is, with no PowerShell and no source checkout. Its log and shortcut file go next to its exe.
 - **Development checkout:** when `playground\independent\build.bat` is found near the exe, the panel runs `playground\build\StandalonePlayground.exe` if it exists, so it is always the code you just built. Set `UNHOBBLEX_MINIGAME_EMBEDDED=1` to force the end-user path.
 
 Build the game with `playground\independent\build.bat`. It writes `playground\build\StandalonePlayground.exe`, and the same CMake project builds the self-tests (`--self-test` and `--graphics-test` on the exe, and `ctest` in `playground\build\independent-ninja`). The game finds its art relative to its own folder, so it runs from `playground\build`.
@@ -93,11 +102,11 @@ It performs these steps:
 2. Require exactly `README.md` and `DEVELOPMENT.md` as public Markdown docs, and check their local links and heading targets.
 3. Freeze and hash allowed source bytes, then run the privacy guard on the actual export.
 4. Build the native loader and versioned panel from a separate fresh copy, stopping on failure.
-5. Derive expected embedded resources from the panel build command. Extract them without executing the panel, compare their hashes to the build inputs, and check executable version/product metadata.
+5. Derive expected embedded resources (icon and sounds only; programs and scripts are refused) from the panel build command. Extract them without executing the panel, compare their hashes to the build inputs, and check executable version/product metadata.
 6. Scan the binaries/resources and run the public checks.
 7. Create source and Windows ZIPs with checksums, scan those archives, and expose the final upload folder only after all steps pass.
 
-The Windows ZIP contains the executable, user guide, project license, third-party notice, release identity and checksums. It contains no source tools or SDKs. Its EXE embeds its loader and required scripts. ffmpeg video capture remains a separate feature-specific dependency.
+The Windows ZIP contains the executable, the `UnhobbleX-files` folder (loader, scene scripts and takes, mini-game), user guide, project license, third-party notice, release identity and checksums. It contains no source tools or SDKs. ffmpeg video capture remains a separate feature-specific dependency.
 
 Release identity records the requested version, an aggregate source hash and executable hash. The executable's product/file version identifies the package; its informational version includes the source fingerprint. A source build is not promised to reproduce byte-identical executables across compiler/toolchain versions.
 

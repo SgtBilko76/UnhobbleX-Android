@@ -5,53 +5,20 @@ using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Forms;
 
 namespace UnhobbleX
 {
-    // The mini-game as end users get it: the game (on the Jolt physics engine, so it needs no PhysX runtime and no other game) and its
-    // art are embedded in this panel and written to a staging folder on first play.
+    // The mini-game as end users get it: the game (on the Jolt physics engine, so it needs no PhysX runtime and no other game) and its art
+    // come with UnhobbleX as plain files in UnhobbleX-files (see AppFiles), in the source tree's layout: playground\build holds the exe and
+    // its models, assets\ the arena and the window icon. The game finds them through those relative paths and runs where it is.
     static class MiniGamePackage
     {
-        public const string GameResource="MiniGame.StandalonePlayground.exe";
-        // Embedded resource -> path under the staging folder. The game finds its content through these relative paths.
-        static readonly string[][] Files=new[]{
-            new[]{GameResource,@"playground\build\StandalonePlayground.exe"},new[]{"MiniGame.Jolt.LICENSE.txt",@"licenses\Jolt.LICENSE.txt"},
-            new[]{"MiniGame.rabbit.ply",@"playground\build\rabbit.ply"},new[]{"MiniGame.watergun_rig.uxw",@"playground\build\watergun_rig.uxw"},
-            new[]{"UnhobbleX.Icon",@"assets\branding\unhobblex.ico"},new[]{"MiniGame.arena.uxb",@"assets\minigame\arena\arena.uxb"},
-            new[]{"MiniGame.texture1.png",@"assets\minigame\arena\texture1.png"},new[]{"MiniGame.texture3.jpg",@"assets\minigame\arena\texture3.jpg"}};
-        static readonly string Data=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"UnhobbleX");
-        // "minigame-independent" is the folder earlier panel versions already used for this game; it keeps being reused rather than leaving a second copy behind.
-        public static readonly string StageRoot=Path.Combine(Data,"minigame-independent");
-        public static string BuildDir { get { return Path.Combine(StageRoot,"playground","build"); } }
-        public static string Exe { get { return Path.Combine(BuildDir,"StandalonePlayground.exe"); } }
-        public static bool Embedded { get { using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream(GameResource))return s!=null; } }
+        public static string BuildDir { get { return AppFiles.Root==null?null:Path.Combine(AppFiles.Root,"playground","build"); } }
+        public static string Exe { get { return BuildDir==null?null:Path.Combine(BuildDir,"StandalonePlayground.exe"); } }
+        public static bool Included { get { return Exe!=null && File.Exists(Exe); } }
 
-        static string Hex(byte[] hash) { var text=new StringBuilder();foreach(byte b in hash)text.Append(b.ToString("X2"));return text.ToString(); }
-        static string Sha256(byte[] data) { using(var h=SHA256.Create())return Hex(h.ComputeHash(data)); }
-        static string Sha256(string path) { using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))using(var h=SHA256.Create())return Hex(h.ComputeHash(f)); }
-
-        public static void Stage(){StageAt(StageRoot);}
-        // Writes the game and its content under the folder given. A file that is already identical is left alone.
-        internal static void StageAt(string destination)
-        {
-            var assembly=Assembly.GetExecutingAssembly();
-            foreach(var file in Files)
-            {
-                byte[] data;
-                using(var source=assembly.GetManifestResourceStream(file[0]))
-                {
-                    if(source==null)throw new IOException("This build does not include the mini-game ("+file[0]+").");
-                    using(var memory=new MemoryStream()){source.CopyTo(memory);data=memory.ToArray();}
-                }
-                string target=Path.Combine(destination,file[1]);
-                if(File.Exists(target) && new FileInfo(target).Length==data.Length && Sha256(target)==Sha256(data))continue;
-                Directory.CreateDirectory(Path.GetDirectoryName(target));
-                File.WriteAllBytes(target,data);
-            }
-        }
         // The first-person arena as the game starts by default; only the window to embed into and the thread count come from the panel.
         public static string GameArguments(long parent,int threads,bool fullscreen=false)
         {
@@ -68,7 +35,7 @@ namespace UnhobbleX
     }
 
     // Hosts the game in a panel tab, or in its own window. A development checkout (playground\independent\build.bat near the exe) runs the exe
-    // that script builds, so it is always the current code; otherwise the embedded copy is staged and started.
+    // that script builds, so it is always the current code; otherwise the copy that comes in UnhobbleX-files is started.
     // The mini-game's key hints. [KEY] is drawn as a keycap, like the game's own controls menu;
     // whatever does not fit is left off at a whole hint rather than cut through a keycap.
     sealed class KeyHintBar : Control
@@ -150,7 +117,7 @@ namespace UnhobbleX
         // Whether there is a game to start at all, and if not, why.
         string Missing { get {
             if(!packaged && LocalExists)return null;
-            if(MiniGamePackage.Embedded)return null;
+            if(MiniGamePackage.Included)return null;
             return root!=null?"The game is not built yet. Run playground\\independent\\build.bat, then come back to this tab.":"The mini-game is not included in this build.";
         } }
         bool Blocked { get { return LaunchAllowed!=null && !LaunchAllowed(); } }
@@ -160,7 +127,7 @@ namespace UnhobbleX
         {
             Dock=DockStyle.Fill;BackColor=Theme.Bg;ForeColor=Theme.Bright;root=ResolveRoot();
             // A development checkout wins so the exe it builds is what runs; UNHOBBLEX_MINIGAME_EMBEDDED=1 forces the end-user path.
-            packaged=MiniGamePackage.Embedded && (root==null || Environment.GetEnvironmentVariable("UNHOBBLEX_MINIGAME_EMBEDDED")=="1");
+            packaged=MiniGamePackage.Included && (root==null || Environment.GetEnvironmentVariable("UNHOBBLEX_MINIGAME_EMBEDDED")=="1");
 
             header.Dock=DockStyle.Top;header.Height=110;header.BackColor=Color.FromArgb(244,246,249);header.ForeColor=Color.FromArgb(35,44,58);
             title.Text="Physix / 2014 Rebuilt";title.Font=new Font("Segoe UI",13,FontStyle.Bold);title.AutoSize=false;title.Padding=new Padding(11,10,0,0);
@@ -215,18 +182,14 @@ namespace UnhobbleX
             errors.Clear();stopping=false;child=IntPtr.Zero;embeddedRun=embedded;note=null;noteIsError=false;
             long parent=embedded?host.Handle.ToInt64():0;int count=(int)threads.Value;
             if(!packaged && LocalExists){Launch(null,LocalExe,root,parent,count,fullscreen);return;}
-            preparing=true;RefreshState();OnBusyChanged();
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate {
-                string error=null;
-                try {MiniGamePackage.Stage();} catch(Exception e){error=e.Message;}
-                if(disposed || !IsHandleCreated)return;
-                try {BeginInvoke((MethodInvoker)delegate {Launch(error,MiniGamePackage.Exe,MiniGamePackage.StageRoot,parent,count,fullscreen);});} catch(InvalidOperationException){}});
+            Launch(null,MiniGamePackage.Exe,AppFiles.Root,parent,count,fullscreen);
         }
         void Launch(string error,string executable,string workingDirectory,long parent,int count,bool fullscreen)
         {
             preparing=false;
             if(error==null && !stopping)
             {
+                try {ShortcutSettings.CopyTo(Path.GetDirectoryName(executable));} catch(IOException) {} catch(UnauthorizedAccessException) {}   // the game reads custom flight keys from its own folder
                 try {
                     var info=new ProcessStartInfo(executable,MiniGamePackage.GameArguments(parent,count,fullscreen)) {
                         UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=workingDirectory,RedirectStandardError=true,RedirectStandardOutput=true};

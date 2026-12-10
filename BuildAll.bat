@@ -7,7 +7,7 @@ if errorlevel 1 exit /b 1
 echo === control panel ===
 call "%~dp0tools\UnhobbleX\build.bat"
 if errorlevel 1 exit /b 1
-rem the release is one file: the panel with the loader inside it
+rem a copy of the panel in dist for local use; it finds the loader and scene scripts in this checkout (AppFiles in DataFolder.cs)
 if not exist "%~dp0dist" mkdir "%~dp0dist"
 copy /y "%~dp0tools\UnhobbleX\UnhobbleX.exe" "%~dp0dist\UnhobbleX.exe" >nul || exit /b 1
 echo dist\UnhobbleX.exe updated

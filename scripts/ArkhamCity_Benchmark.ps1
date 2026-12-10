@@ -19,8 +19,9 @@
 #   Documents\WB Games\Batman Arkham City GOTY\BmGame\Config\UserEngine.ini, BmEngine.ini
 #                                        PhysXLevel=2 (High: the effects UnhobbleX speeds up), window or fullscreen size, no startup movies
 #   the game's saves (Documents\...\SaveData, Steam userdata\<id>\200260\remote) are not touched by the benchmark; they are backed up and checked anyway.
-# The game is started through WMI (Win32_Process.Create): a process started from some tools inherits a stale Steam environment and the game then
-# refuses to start ("Steam must be running").
+# The game is started the ordinary way (CreateProcess), not through WMI, which Windows Defender's behaviour detection counts against an unknown
+# program. A run started from a development tool whose environment holds a stale Steam session can make the game refuse to start ("Steam must
+# be running"); start the panel itself normally in that case.
 param(
     [Parameter(Mandatory = $true)][string]$GameDirectory,             # ...\Batman Arkham City GOTY\Binaries\Win32
     [ValidateSet('window1080','window720','fullscreen')][string]$DisplayMode='window1080',
@@ -49,7 +50,7 @@ $UxRoot=if((Split-Path $PSScriptRoot -Leaf) -eq 'scripts'){Split-Path $PSScriptR
 . (Join-Path $UxRoot 'tools\SceneDisplay.ps1')
 $display=Get-UnhobbleXSceneDisplay -Mode $DisplayMode -BackgroundLaunch:$BackgroundLaunch
 if (-not $PSBoundParameters.ContainsKey('Threads')) { $Threads = [Math]::Max(2, [Math]::Min(12, [Environment]::ProcessorCount)) }
-$runsRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX\arkham-city-scenes'
+$runsRoot = Join-Path $(if($env:UNHOBBLEX_DATA){$env:UNHOBBLEX_DATA}else{Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX'}) 'arkham-city-scenes'
 trap {                                                                     # the panel shows only the last lines; keep the full error
     try { New-Item -ItemType Directory -Force -Path $runsRoot | Out-Null
           ("$(Get-Date -Format s) $($_.Exception.Message)`r`n$($_.InvocationInfo.PositionMessage)`r`n$($_.ScriptStackTrace)") | Set-Content -LiteralPath (Join-Path $runsRoot 'last-error.txt') } catch { }
@@ -263,10 +264,29 @@ try {
 
     $args = @("`"$Route`"", $(if ($display.Windowed) { '-windowed' } else { '-fullscreen' }), "-ResX=$($display.Width)", "-ResY=$($display.Height)") + $startupArguments
     $commandLine = "`"$exe`" " + ($args -join ' ')
-    $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]$(if ($display.BackgroundLaunch) { 4 } else { 1 }) }
-    $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $commandLine; CurrentDirectory = $dir; ProcessStartupInformation = $startup }
-    if ($created.ReturnValue -ne 0) { throw "Could not start BatmanAC.exe (Win32_Process.Create returned $($created.ReturnValue))." }
-    $game = Get-Process -Id $created.ProcessId -ErrorAction Stop
+    if (-not ('ArkhamCityStart' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class ArkhamCityStart {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct StartupInfo {
+        public int cb; public string reserved, desktop, title; public int x, y, width, height, columns, rows, fill, flags;
+        public short show, reservedSize; public IntPtr reservedData, input, output, error; }
+    [StructLayout(LayoutKind.Sequential)] struct ProcessInfo { public IntPtr process, thread; public int id, threadId; }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateProcessW(string application, StringBuilder commandLine, IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, int flags, IntPtr environment, string directory, ref StartupInfo startup, out ProcessInfo info);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    // Starts the game with its first window shown as asked: 1 normally, 4 without taking focus (background launch). Returns its process id.
+    public static int Start(string exe, string commandLine, string directory, short show) {
+        var startup = new StartupInfo(); startup.cb = Marshal.SizeOf(typeof(StartupInfo)); startup.flags = 1; startup.show = show;   // STARTF_USESHOWWINDOW
+        ProcessInfo info;
+        if (!CreateProcessW(exe, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, directory, ref startup, out info)) throw new System.ComponentModel.Win32Exception();
+        CloseHandle(info.thread); CloseHandle(info.process); return info.id;
+    }
+}
+'@
+    }
+    $gameId = [ArkhamCityStart]::Start($exe, $commandLine, $dir, [int16]$(if ($display.BackgroundLaunch) { 4 } else { 1 }))
+    $game = Get-Process -Id $gameId -ErrorAction Stop
     $closeMessage = if ($StopAfterPresentSeconds -gt 0) { "Closes $StopAfterPresentSeconds seconds after the first timed frame." } elseif ($SegmentStopFile) { 'Closes when the requested segment ends.' } else { 'Closes when the benchmark has written its result.' }
     Write-Output "Batman: Arkham City benchmark started (pid $($game.Id)): $($display.Label), PhysX High, mode $StartMode ($Threads threads). $closeMessage"
     # The pass ends on a still "Benchmark complete - press ESC" screen with the score; the score reaches benchmark.log only after ESC. The end is

@@ -40,7 +40,7 @@ $benchName = if ($is2033) { 'metro2033benchmark.exe' } else { 'MetroLLbenchmark.
 $runButton = if ($is2033) { 'Run Benchmark' } else { 'Run Selected' }
 $docs = Join-Path ([Environment]::GetFolderPath('MyDocuments')) $(if ($is2033) { '4A Games\metro 2033' } else { '4A Games\Metro LL' })
 $local = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) $(if ($is2033) { '4A Games\Metro 2033' } else { '4A Games\Metro LL' })
-$runRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX\metro-scenes'
+$runRoot = Join-Path $(if($env:UNHOBBLEX_DATA){$env:UNHOBBLEX_DATA}else{Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX'}) 'metro-scenes'
 trap {                                                                     # the panel shows only the last lines; keep the full error
     try { New-Item -ItemType Directory -Force -Path $runRoot | Out-Null
           ("$(Get-Date -Format s) $($_.Exception.Message)`r`n$($_.InvocationInfo.PositionMessage)`r`n$($_.ScriptStackTrace)") | Set-Content -LiteralPath (Join-Path $runRoot 'last-error.txt') } catch { }

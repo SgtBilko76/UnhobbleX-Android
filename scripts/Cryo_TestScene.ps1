@@ -29,7 +29,7 @@ $display=Get-UnhobbleXSceneDisplay -Mode $DisplayMode -Width $(if($PSBoundParame
 $Width=$display.Width;$Height=$display.Height
 if (-not $PSBoundParameters.ContainsKey('Threads')) { $Threads = [Math]::Max(2, [Math]::Min(12, [Environment]::ProcessorCount)) }
 trap {                                                                     # the panel shows only the last lines; keep the full error
-    try { $f = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX\cryo-scenes'; New-Item -ItemType Directory -Force -Path $f | Out-Null
+    try { $f = Join-Path $(if($env:UNHOBBLEX_DATA){$env:UNHOBBLEX_DATA}else{Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX'}) 'cryo-scenes'; New-Item -ItemType Directory -Force -Path $f | Out-Null
           ("$(Get-Date -Format s) $($_.Exception.Message)`r`n$($_.InvocationInfo.PositionMessage)`r`n$($_.ScriptStackTrace)") | Set-Content -LiteralPath (Join-Path $f 'last-error.txt') } catch { }
     break
 }
@@ -96,7 +96,7 @@ if ($DryRun) {
     exit 0
 }
 
-$run = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('UnhobbleX\cryo-scenes\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$run = Join-Path $(if($env:UNHOBBLEX_DATA){$env:UNHOBBLEX_DATA}else{Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX'}) ('cryo-scenes\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Force -Path $run | Out-Null
 $files = foreach ($name in $changes) {
     $path = Join-Path $dir $name; $existed = Test-Path -LiteralPath $path

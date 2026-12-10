@@ -291,7 +291,7 @@ void switch_off(const char* why) {
 
 // Replay snapshot for minisim (ux_fluid_test replay): the collision world of the scene and every fluid of ours in it, particles
 // included. unhobblex_ownfluid_replay.bin in the temp folder, written once per session; level geometry and particles only.
-bool g_dumped=false,g_snapshot=true;                               // PXPAR_BL2_OWNFLUID_SNAPSHOT=0: none (tests)
+bool g_dumped=false,g_snapshot=false;                              // development only: PXPAR_BL2_OWNFLUID_SNAPSHOT=1 writes it; players get no file
 void dump(void* scene) {
     char path[MAX_PATH]; DWORD n=GetTempPathA(MAX_PATH,path); if (!n || n>MAX_PATH-40) return;
     strcat(path,"unhobblex_ownfluid_replay.bin");
@@ -576,7 +576,7 @@ extern "C" int par_bl2_ownfluid_install(unsigned char* core) {
     if (!(g_forward_vt=make_forward_vt())) { logf_("par/bl2/ownfluid: no memory for the forwarding thunks - preview off"); return 0; }
     g_stepper=new Stepper;
     g_forward_vt[5]=(void*)forward_add;                              // the handed-over fluid's creations go through the audit
-    { char w[8]; g_snapshot=!(GetEnvironmentVariableA("PXPAR_BL2_OWNFLUID_SNAPSHOT",w,sizeof(w)) && !strcmp(w,"0")); }
+    { char w[8]; g_snapshot=GetEnvironmentVariableA("PXPAR_BL2_OWNFLUID_SNAPSHOT",w,sizeof(w)) && !strcmp(w,"1"); }
     { char w[8]; g_visual=!(GetEnvironmentVariableA("PXPAR_BL2_OWNFLUID_VISUAL",w,sizeof(w)) && !strcmp(w,"0")); }
     g_armed=true; logf_("par/bl2/ownfluid: own Mode 3 fluid preview armed (PXPAR_BL2_OWNFLUID=1): fluids created in Mode 3 are simulated by UnhobbleX");
     return 1;

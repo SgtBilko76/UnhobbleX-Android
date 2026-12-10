@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory=$true)][string]$Manifest,
     [Parameter(Mandatory=$true)][string]$Destination,
     [Parameter(Mandatory=$true)][string]$ExpectedVersion,
-    [Parameter(Mandatory=$true)][string]$ExpectedInfoVersion
+    [Parameter(Mandatory=$true)][string]$ExpectedInfoVersion,
+    [string]$Loader,
+    [string]$LoaderVersion
 )
 $ErrorActionPreference='Stop'
 # Reflection-only inspection does not run the panel or its initializers.
@@ -31,4 +33,8 @@ try {
 }finally{$sha.Dispose()}
 $version=[Diagnostics.FileVersionInfo]::GetVersionInfo([IO.Path]::GetFullPath($Executable))
 if($version.FileVersion -ne $ExpectedVersion -or $version.ProductVersion -ne $ExpectedInfoVersion -or $version.ProductName -ne 'UnhobbleX' -or $version.OriginalFilename -ne 'UnhobbleX.exe'){throw 'Executable release metadata differs from the requested version.'}
+if($Loader){
+    $loaderInfo=[Diagnostics.FileVersionInfo]::GetVersionInfo([IO.Path]::GetFullPath($Loader))
+    if($loaderInfo.ProductName -ne 'UnhobbleX' -or $loaderInfo.FileVersion -ne $LoaderVersion -or $loaderInfo.OriginalFilename -ne 'PhysXLoader.dll'){throw 'Loader version details differ from the requested release.'}
+}
 Write-Output ('Verified '+$names.Count+' embedded resources and executable release metadata.')

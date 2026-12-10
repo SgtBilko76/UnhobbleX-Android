@@ -78,7 +78,7 @@ if((Hash $exe) -ne 'A0F653B63B299D5D3899B8B4FA6E4D47EEB390BF26B1F020710482EABFE2
 if(-not (Test-Path -LiteralPath $glassSource)){throw "Original glass package missing: $glassSource"}
 if($DryRun -and $Flyby){Write-Output "Validated Mirror's Edge flyby: $Map; mode $StartMode; $($display.Label); launcher limit $Seconds seconds."; return}
 if($DryRun){Write-Output "Validated executable. Preview starts $StartMode (CarpetTest selects Pro Max when starting Enhanced). Enhanced: threaded CPU PhysX with stock effects. Pro Max: $Bursts glass emitters per action, 350ms cooldown, held punches, the 120-degree sweep and no-clip flight. $Seconds seconds; ${Width}x${Height} window; $Map; protected restoration including private package."; return}
-$run=Join-Path $(if(Test-Path -LiteralPath (Join-Path $UxRoot 'minisim')){Join-Path $UxRoot 'minisim\results'}else{Join-Path $UxRoot 'results'}) ((Get-Date -Format 'yyyyMMdd-HHmmss')+'-me-mode3')
+$run=Join-Path $(if(Test-Path -LiteralPath (Join-Path $UxRoot 'minisim')){Join-Path $UxRoot 'minisim\results'}else{Join-Path $(if($env:UNHOBBLEX_DATA){$env:UNHOBBLEX_DATA}else{Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX'}) 'results'}) ((Get-Date -Format 'yyyyMMdd-HHmmss')+'-me-mode3')
 New-Item -ItemType Directory -Path (Join-Path $run 'backups') -Force | Out-Null
 $glassGenerated=Join-Path $run 'PXPar_ImpactEffects.upk'
 try{& (Join-Path $UxRoot 'tools\me_glass_asset.ps1') -Source $glassSource -Output $glassGenerated | Out-Null}

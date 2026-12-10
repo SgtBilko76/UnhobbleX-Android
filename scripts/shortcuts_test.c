@@ -1,4 +1,4 @@
-// Run with a scratch LOCALAPPDATA root; no games or desktop keyboard input.
+// Reads unhobblex_shortcuts.txt next to the test exe, as the loader does next to itself; no games or desktop keyboard input.
 #include <windows.h>
 static short held[256];
 static SHORT fake_key(int key) {return held[key&255];}
@@ -9,14 +9,12 @@ static SHORT fake_key(int key) {return held[key&255];}
 int main(int argc,char **argv)
 {
     int checks=0;
-    if(argc!=2)return 2;
-    CreateDirectoryA(argv[1],NULL);
-    SetEnvironmentVariableA("LOCALAPPDATA",argv[1]);
+    (void)argc;(void)argv;
+    char path[MAX_PATH];DWORD len=GetModuleFileNameA(NULL,path,MAX_PATH);char *slash=len && len<MAX_PATH-40?strrchr(path,'\\'):NULL;if(!slash)return 2;
+    strcpy_s(slash+1,MAX_PATH-(size_t)(slash+1-path),"unhobblex_shortcuts.txt");DeleteFileA(path);
     CHECK(par_shortcut_enabled(PK_PREV));CHECK(!par_shortcut_enabled(PK_TOGGLE));CHECK(!par_shortcut_enabled(PK_RECORD));CHECK(par_shortcut_enabled(PK_RISE));
     held[VK_F5]=(short)0x8000;CHECK(par_shortcut_down(PK_PREV));
     held[VK_CONTROL]=(short)0x8000;CHECK(!par_shortcut_down(PK_PREV));held[VK_CONTROL]=0;
-    char folder[MAX_PATH],path[MAX_PATH];sprintf_s(folder,sizeof folder,"%s\\UnhobbleX",argv[1]);CreateDirectoryA(folder,NULL);
-    sprintf_s(path,sizeof path,"%s\\shortcuts.txt",folder);
     FILE *f=NULL;fopen_s(&f,path,"w");if(!f)return 3;
     fprintf(f,"UnhobbleX shortcuts 1\nflight 1\n");
     for(int i=0;i<PK_COUNT;i++)fprintf(f,"%d %u\n",i,i==PK_PREV?0x1024bu:i==PK_TOGGLE?0x10350u:i==PK_RECORD?0x10079u:pk_values[i]);
@@ -35,5 +33,6 @@ int main(int argc,char **argv)
     CHECK(par_shortcut(PK_NEXT)==0x10075u); // Duplicate active keys reject the whole snapshot.
     fopen_s(&f,path,"w");fprintf(f,"UnhobbleX shortcuts 1\nflight 0\n");for(int i=0;i<PK_COUNT;i++)fprintf(f,"%d %u\n",i,pk_values[i]&~PK_ENABLED);fclose(f);pk_loaded=0;
     CHECK(!par_shortcut_enabled(PK_PREV));CHECK(!par_shortcut_down(PK_RECORD));CHECK(!par_shortcut_down(PK_RISE));
+    DeleteFileA(path);
     printf("PASS: %d native shortcut checks\n",checks);return 0;
 }

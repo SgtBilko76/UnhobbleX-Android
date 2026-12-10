@@ -11,7 +11,31 @@ namespace UnhobbleX
     {
         internal const int Count=15, Enabled=0x10000;
         internal static string PathOverride=null;
-        internal static string FilePath { get { return PathOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"UnhobbleX","shortcuts.txt"); } }
+        internal static string FilePath { get { return PathOverride ?? DataFolder.In("shortcuts.txt"); } }
+        // The in-game loader (and the mini-game) read their copy from their own folder, so a game never looks outside its folder for them.
+        // No copy means the default keys. Remove on the Games page deletes it with the loader.
+        internal const string GameCopyName="unhobblex_shortcuts.txt";
+        static readonly object copyLock=new object();
+        internal static void CopyTo(string folder) {
+            if(string.IsNullOrEmpty(folder) || !Directory.Exists(folder))return;
+            lock(copyLock) {
+                string target=Path.Combine(folder,GameCopyName);
+                byte[] data=File.Exists(FilePath)?File.ReadAllBytes(FilePath):null;
+                if(data==null){if(File.Exists(target))File.Delete(target);return;}
+                if(File.Exists(target)){byte[] old=File.ReadAllBytes(target);if(old.Length==data.Length && System.Linq.Enumerable.SequenceEqual(old,data))return;}
+                string temp=target+"."+Guid.NewGuid().ToString("N")+".tmp";
+                try {File.WriteAllBytes(temp,data);if(File.Exists(target))File.Replace(temp,target,null);else File.Move(temp,target);}
+                finally {if(File.Exists(temp))File.Delete(temp);}
+            }
+        }
+        // Every game with UnhobbleX set up gets the current copy; best effort, a game folder that can't be written keeps the keys it had.
+        internal static void SyncGames(System.Collections.Generic.IEnumerable<GameInfo> games) {
+            if(games==null || PathOverride!=null)return;   // a test's scratch shortcuts never reach real game folders
+            foreach(var g in games)
+                if(g!=null && g.Dir!=null && (g.State==LoaderState.Current || g.State==LoaderState.Outdated))
+                    try {CopyTo(g.Dir);} catch(IOException) {} catch(UnauthorizedAccessException) {}
+            if(MiniGamePackage.Included)try {CopyTo(MiniGamePackage.BuildDir);} catch(IOException) {} catch(UnauthorizedAccessException) {}
+        }
         internal static readonly string[] Names={"Previous mode","Next mode","Show / hide overlay","Simple / full overlay","Toggle Original PhysX / UnhobbleX","Move overlay","Reserved","Take off / rise (hold)","Descend","Speed boost","Cancel flight","Forward","Backward","Left","Right"};
         internal int[] Values={0x10074,0x10075,0x10077,0x10076,0x350,0x34d,0x78,0x10020,0x10043,0x10010,0x10011,0x10057,0x10053,0x10041,0x10044};
         internal bool Flight=true;
@@ -174,7 +198,7 @@ namespace UnhobbleX
             tips.SetToolTip(btnShortcuts,"Show or hide the keys for switching modes, the overlay and UnhobbleX Max flight, and choose your own.");
             btnShortcuts.Click+=delegate {shortcutEditor.EndCapture();shortcutsOpen=!shortcutsOpen;LayoutBelow();};
             shortcutEditor.Changed+=delegate {
-                if(!demo)shortcutEditor.Settings.Save();
+                if(!demo){shortcutEditor.Settings.Save();System.Threading.ThreadPool.QueueUserWorkItem(delegate {try {ShortcutSettings.SyncGames(GameDiscovery.Read(false).Games);} catch(Exception) {}});}
                 RegisterFKeys();UpdateMode();UpdateOverlayUi();LayoutUi();
             };
             shortcutEditor.CaptureChanged+=delegate {RegisterFKeys();};

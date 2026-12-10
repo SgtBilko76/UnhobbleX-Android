@@ -98,6 +98,16 @@ class ReleaseContracts(unittest.TestCase):
         release.validate_doc_links(packaged, {"README.md"})
         self.assertNotIn(b"<img", packaged["README.md"])
 
+    def test_download_guide_drops_every_centred_image(self):
+        guide = (b'<p align="center"><img src="assets/logo.png"></p>\r\n\r\n# UnhobbleX\r\n\r\nIntro.\r\n\r\n'
+                 b'<p align="center"><img src="assets/readme/shot.jpg" alt="x"><br><sub>Caption.</sub></p>\r\n\r\n'
+                 b'## Next\r\n')
+        packaged = release.download_guide(guide)
+        self.assertNotIn(b"<img", packaged)
+        self.assertNotIn(b"Caption.", packaged)
+        self.assertEqual(packaged, b"# UnhobbleX\r\n\r\nIntro.\r\n\r\n## Next\r\n")
+        release.validate_doc_links({"README.md": packaged}, {"README.md"})
+
     def test_missing_html_image_is_rejected(self):
         with self.assertRaises(release.ReleaseError):
             release.validate_docs(dict(self.files, **{"README.md": b'<img src="private/screenshot.png">'}))
@@ -148,35 +158,61 @@ class ReleaseContracts(unittest.TestCase):
         self.assertEqual(list(output.rglob("*.zip")), [])
 
     def test_resource_manifest_is_derived_from_the_build_command(self):
-        (self.root / "loader/PhysXLoader.dll").write_bytes(b"synthetic loader")
-        (self.root / "SceneCatalog.json").write_text("[]")
+        (self.root / "assets/branding").mkdir(parents=True)
+        (self.root / "assets/branding/unhobblex.ico").write_bytes(b"synthetic icon")
         script = self.root / "tools/UnhobbleX/build.bat"
-        script.write_text('set RES=/resource:"../../loader/PhysXLoader.dll",PhysXLoader.dll\n'
-                          '/resource:"../../SceneCatalog.json",SceneCatalog.json')
-        self.assertEqual(release.resource_inputs(self.root), {
-            "PhysXLoader.dll": "loader/PhysXLoader.dll", "SceneCatalog.json": "SceneCatalog.json"})
-        script.write_text(script.read_text() + '\n/resource:"../../missing.ps1",missing.ps1')
+        script.write_text('"%CSC%" /resource:"../../assets/branding/unhobblex.ico",UnhobbleX.Icon')
+        self.assertEqual(release.resource_inputs(self.root), {"UnhobbleX.Icon": "assets/branding/unhobblex.ico"})
+        script.write_text(script.read_text() + ' /resource:"../../missing.wav",missing.wav')
         with self.assertRaises(release.ReleaseError):
             release.resource_inputs(self.root)
 
-    def test_standalone_game_and_its_licence_are_optional_until_supplied(self):
+    def test_the_panel_embeds_no_programs_or_scripts(self):
+        (self.root / "assets/branding").mkdir(parents=True)
+        (self.root / "assets/branding/unhobblex.ico").write_bytes(b"synthetic icon")
         (self.root / "loader/PhysXLoader.dll").write_bytes(b"synthetic loader")
-        (self.root / "SceneCatalog.json").write_text("[]")
-        (self.root / "assets/licenses").mkdir(parents=True)
-        (self.root / release.JOLT_LICENSE).write_text("synthetic licence")
-        (self.root / "tools/UnhobbleX/build.bat").write_text(
-            'set RES=/resource:"../../loader/PhysXLoader.dll",PhysXLoader.dll\n'
-            '/resource:"../../SceneCatalog.json",SceneCatalog.json\n'
-            'if exist "../../playground/build/StandalonePlayground.exe" set RES=%RES% /resource:"../../playground/build/StandalonePlayground.exe",MiniGame.StandalonePlayground.exe\n'
-            'if exist "../../playground/build/StandalonePlayground.exe" set RES=%RES% /resource:"../../assets/licenses/Jolt.LICENSE.txt",MiniGame.Jolt.LICENSE.txt')
-        found = release.resource_inputs(self.root)
-        self.assertNotIn(release.STANDALONE_RESOURCE, found)
-        self.assertNotIn(release.STANDALONE_LICENSE_RESOURCE, found)
-        (self.root / "playground/build").mkdir(parents=True)
-        (self.root / release.STANDALONE_PATH).write_bytes(b"synthetic game")
-        found = release.resource_inputs(self.root)
-        self.assertEqual(found[release.STANDALONE_RESOURCE], release.STANDALONE_PATH)
-        self.assertEqual(found[release.STANDALONE_LICENSE_RESOURCE], release.JOLT_LICENSE)
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts/scene.ps1").write_text("synthetic script")
+        script = self.root / "tools/UnhobbleX/build.bat"
+        icon = '/resource:"../../assets/branding/unhobblex.ico",UnhobbleX.Icon '
+        for payload in ['/resource:"../../loader/PhysXLoader.dll",PhysXLoader.dll',
+                        '/resource:"../../scripts/scene.ps1",scene.ps1',
+                        '/resource:"../../loader/PhysXLoader.dll",Loader.Data']:
+            with self.subTest(payload=payload), self.assertRaises(release.ReleaseError):
+                script.write_text(icon + payload)
+                release.resource_inputs(self.root)
+
+    def _scene_tree(self):
+        names = ["SceneCatalog.json", "loader/PhysXLoader.dll", "scripts/FixPhysx_SceneLauncher.ps1", "tools/SceneDisplay.ps1"]
+        (self.root / "tools/UnhobbleX/Scenes.cs").write_text(
+            "static readonly string[] SceneFiles = { " + ", ".join(('"' if "/" not in n else '@"') + n.replace("/", "\\") + '"' for n in names) + " };")
+        for name in names + ["scripts/takes/b.json", "scripts/takes/a.json"]:
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_bytes(name.encode())
+        return names
+
+    def test_shipped_files_follow_the_panel_scene_list_and_takes(self):
+        names = self._scene_tree()
+        shipped = release.app_files(self.root, with_game=False)
+        expected = [release.APP_FOLDER + "/" + n for n in names + ["scripts/takes/a.json", "scripts/takes/b.json"]]
+        self.assertEqual(list(shipped), expected)
+        self.assertEqual(shipped[release.APP_FOLDER + "/loader/PhysXLoader.dll"], b"loader/PhysXLoader.dll")
+        (self.root / "tools/SceneDisplay.ps1").unlink()
+        with self.assertRaises(release.ReleaseError):
+            release.app_files(self.root, with_game=False)
+
+    def test_the_mini_game_ships_in_its_run_layout_only_when_supplied(self):
+        self._scene_tree()
+        for source in set(release.MINIGAME_FILES.values()):
+            (self.root / source).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / source).write_bytes(source.encode())
+        without = release.app_files(self.root, with_game=False)
+        self.assertFalse(any("playground/" in name for name in without))
+        shipped = release.app_files(self.root, with_game=True)
+        folder = release.APP_FOLDER + "/"
+        self.assertEqual(shipped[folder + release.STANDALONE_PATH], release.STANDALONE_PATH.encode())
+        self.assertEqual(shipped[folder + "playground/build/rabbit.ply"], b"assets/3d/rabbit.ply")
+        self.assertIn(folder + release.JOLT_LICENSE, shipped)
 
     def test_notices_add_the_jolt_licence_only_when_the_source_carries_it(self):
         base = {"loader/par_overlay_font.LICENSE.txt": b"font notice"}
@@ -218,17 +254,6 @@ class ReleaseContracts(unittest.TestCase):
                 else:
                     self.assertEqual(result.returncode, 0)
                     self.assertEqual(target.read_bytes(), panel.read_bytes())
-
-    @unittest.skipUnless(release.os.name == "nt", "Windows panel build gate")
-    def test_panel_build_requires_the_loader(self):
-        script = self.root / "tools/UnhobbleX/build.bat"
-        script.write_bytes((release.ROOT / "tools/UnhobbleX/build.bat").read_bytes())
-        (self.root / "tools/vsenv.bat").write_text("@echo off\nexit /b 0\n")
-        result = subprocess.run([release.os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", r".\build.bat"],
-                                cwd=script.parent, capture_output=True, timeout=10)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"Missing loader", result.stdout)
-        self.assertFalse((script.parent / "UnhobbleX.exe").exists())
 
     def test_commit_export_uses_committed_manifest_and_bytes(self):
         def git(*args):

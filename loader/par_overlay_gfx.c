@@ -141,7 +141,7 @@ static int popup_tick(const ParCtl* c, DWORD now, int quiet)       // quiet: the
     return popup_live();
 }
 
-// The user's in-game keys by name (par_shortcuts.h reads them from the panel's shortcuts.txt at most every half second), "" for one that is switched off.
+// The user's in-game keys by name (par_shortcuts.h reads unhobblex_shortcuts.txt next to the loader at most every half second), "" for one that is switched off.
 static void key_name(unsigned b, char* out, int n)
 {
     unsigned vk = b & 255u; char base[OVL_KEY_LEN]; UINT ch;

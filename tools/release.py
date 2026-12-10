@@ -15,13 +15,25 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "release/source-files.txt"
 PUBLIC_DOCS = {"README.md", "DEVELOPMENT.md"}
-# The mini-game (on the Jolt engine) is exported as source, but the packaged panel embeds its prebuilt exe, supplied as a binary input: --standalone-exe.
-STANDALONE_RESOURCE = "MiniGame.StandalonePlayground.exe"
+# The panel embeds no programs or scripts: the loader, the scene scripts and the mini-game ship as plain files in this folder next to
+# UnhobbleX.exe, in the source tree's layout (AppFiles in tools/UnhobbleX/DataFolder.cs finds them).
+APP_FOLDER = "UnhobbleX-files"
+# The mini-game (on the Jolt engine) is exported as source; its prebuilt exe is a binary input: --standalone-exe.
 STANDALONE_PATH = "playground/build/StandalonePlayground.exe"
-STANDALONE_LICENSE_RESOURCE = "MiniGame.Jolt.LICENSE.txt"   # embedded only together with the Jolt exe
 JOLT_LICENSE = "assets/licenses/Jolt.LICENSE.txt"
-# resource name -> the file whose presence in the build tree makes build.bat embed it
-OPTIONAL_RESOURCES = {STANDALONE_RESOURCE: STANDALONE_PATH, STANDALONE_LICENSE_RESOURCE: STANDALONE_PATH}
+# The mini-game as shipped: path in APP_FOLDER -> path in the build tree. The game finds its models next to its exe.
+MINIGAME_FILES = {
+    STANDALONE_PATH: STANDALONE_PATH,
+    "playground/build/rabbit.ply": "assets/3d/rabbit.ply",
+    "playground/build/watergun_rig.uxw": "assets/3d/watergun_rig.uxw",
+    "assets/minigame/arena/arena.uxb": "assets/minigame/arena/arena.uxb",
+    "assets/minigame/arena/texture1.png": "assets/minigame/arena/texture1.png",
+    "assets/minigame/arena/texture3.jpg": "assets/minigame/arena/texture3.jpg",
+    "assets/branding/unhobblex.ico": "assets/branding/unhobblex.ico",
+    JOLT_LICENSE: JOLT_LICENSE,
+}
+# Embedded resources that would make the panel write programs or scripts out of itself.
+PAYLOAD_SUFFIXES = (".dll", ".exe", ".ps1", ".psm1", ".cs", ".bat", ".cmd", ".py", ".js", ".vbs")
 
 
 class ReleaseError(Exception):
@@ -127,7 +139,8 @@ def validate_doc_links(files, documents):
 def download_guide(data):
     """Same canonical guide; adapt source-only links for the small Windows ZIP."""
     text = data.decode("utf-8-sig")
-    text = re.sub(r'^<p align="center"><img [^\n]+</p>\s*', "", text)
+    # Centred image paragraphs (the logo, screenshots and their captions) are one line each; the ZIP has no images.
+    text = re.sub(r'^<p align="center"><img [^\n]+</p>[ \t]*(?:\r?\n)*', "", text, flags=re.M)
     text = text.replace("[DEVELOPMENT.md](DEVELOPMENT.md)", "`DEVELOPMENT.md` in the source package")
     text = text.replace("(loader/par_overlay_font.LICENSE.txt)", "(THIRD_PARTY_NOTICES.txt)")
     return text.encode("utf-8")
@@ -187,16 +200,40 @@ def resource_inputs(build):
     resources = {}
     for path, name in re.findall(r'/resource:"([^"%]+)",([\w.]+)', text):
         resolved = (build / "tools/UnhobbleX" / path.replace("\\", "/")).resolve()
-        if name in OPTIONAL_RESOURCES and not (build / OPTIONAL_RESOURCES[name]).is_file():
-            continue  # the panel build embeds it only when the game exe was supplied
+        if name.lower().endswith(PAYLOAD_SUFFIXES) or path.lower().endswith(PAYLOAD_SUFFIXES):
+            raise ReleaseError("The panel must not embed programs or scripts: " + name)
         if not resolved.is_relative_to(build.resolve()) or not resolved.is_file():
             raise ReleaseError("Missing or redirected resource: " + name)
         if name in resources:
             raise ReleaseError("Duplicate resource: " + name)
         resources[name] = resolved.relative_to(build.resolve()).as_posix()
-    if "PhysXLoader.dll" not in resources or "SceneCatalog.json" not in resources:
+    if "UnhobbleX.Icon" not in resources:
         raise ReleaseError("Required panel resources are missing from the build command.")
     return resources
+
+
+def scene_files(build):
+    """What the panel runs scenes and game setup from (SceneFiles in Scenes.cs), plus the recorded takes."""
+    text = (build / "tools/UnhobbleX/Scenes.cs").read_text(encoding="utf-8-sig")
+    found = re.search(r"static readonly string\[\] SceneFiles = \{(.*?)\};", text, re.S)
+    if not found:
+        raise ReleaseError("Scenes.cs no longer lists the scene files.")
+    names = [name.replace("\\", "/") for name in re.findall(r'@?"([^"]+)"', found.group(1))]
+    if "loader/PhysXLoader.dll" not in names or "scripts/FixPhysx_SceneLauncher.ps1" not in names:
+        raise ReleaseError("The scene file list lost the loader or the scene launcher.")
+    return names + sorted(p.relative_to(build).as_posix() for p in (build / "scripts/takes").glob("*.json"))
+
+
+def app_files(build, with_game):
+    """The files shipped in APP_FOLDER, keyed by their path in the ZIP's top folder."""
+    pairs = [(name, name) for name in scene_files(build)] + (list(MINIGAME_FILES.items()) if with_game else [])
+    shipped = {}
+    for target, source in pairs:
+        path = (build / source).resolve()
+        if not path.is_relative_to(build.resolve()) or not path.is_file():
+            raise ReleaseError("Missing file for " + APP_FOLDER + ": " + source)
+        shipped[APP_FOLDER + "/" + safe_name(target)] = path.read_bytes()
+    return shipped
 
 
 def notices(files):
@@ -274,6 +311,9 @@ def prepare(root, output, version, ref=None, standalone_exe=None):
     cmd = os.environ.get("COMSPEC", "cmd.exe")
     ps = "powershell.exe"
     # ".\" because NoDefaultCurrentDirectoryInExePath stops cmd finding a bare build.bat in the working directory.
+    # The loader's version resource carries the release version (loader/par_sound.rc).
+    (build / "loader/par_release_version.h").write_text(
+        "#define UX_VERSION " + numeric.replace(".", ",") + "\n#define UX_VERSION_TEXT " + json.dumps(version) + "\n")
     run([cmd, "/d", "/c", r".\build.bat"], build / "loader", private / "loader-build.log", env)
     if not (build / "loader/PhysXLoader.dll").is_file():
         raise ReleaseError("The loader build did not produce its DLL.")
@@ -288,7 +328,8 @@ def prepare(root, output, version, ref=None, standalone_exe=None):
     run([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
          str(build / "release/verify_resources.ps1"), "-Executable", str(panel),
          "-SourceRoot", str(build), "-Manifest", str(expected), "-Destination", str(resources),
-         "-ExpectedVersion", numeric, "-ExpectedInfoVersion", informational],
+         "-ExpectedVersion", numeric, "-ExpectedInfoVersion", informational,
+         "-Loader", str(build / "loader/PhysXLoader.dll"), "-LoaderVersion", version],
         build, private / "resources.log", env)
     scan(guard, {"UnhobbleX.exe": panel.read_bytes(),
                  "PhysXLoader.dll": (build / "loader/PhysXLoader.dll").read_bytes(),
@@ -298,16 +339,18 @@ def prepare(root, output, version, ref=None, standalone_exe=None):
         build / "scripts", private / "python-checks.log", env)
     run([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
          str(build / "release/run_checks.ps1")], build, private / "windows-checks.log", env)
+    shipped = app_files(build, standalone is not None)
     metadata = {"version": version, "file_version": numeric, "source_sha256": source_hash,
                 "source": origin, "public_documents": sorted(PUBLIC_DOCS),
                 "source_file_count": len(files), "executable_sha256": digest(panel.read_bytes()),
                 "embedded_resource_count": len(resource_inputs(build)),
+                "app_file_count": len(shipped),
                 "standalone_exe_sha256": digest(standalone) if standalone else None,
                 "checks": "passed; clean-machine and real-game validation remain manual"}
     binary = {"UnhobbleX.exe": panel.read_bytes(), "README.md": download_guide(files["README.md"]),
               "LICENSE": files["LICENSE"],
               "THIRD_PARTY_NOTICES.txt": notices(files),
-              "release.json": (json.dumps(metadata, indent=2) + "\n").encode()}
+              "release.json": (json.dumps(metadata, indent=2) + "\n").encode(), **shipped}
     validate_doc_links(binary, {"README.md"})
     binary["SHA256SUMS.txt"] = "".join(digest(data) + "  " + name + "\n"
                                        for name, data in sorted(binary.items())).encode()
@@ -336,7 +379,7 @@ def main():
     origin.add_argument("--ref", help="Reviewed commit or tag; its own manifest and files are used")
     origin.add_argument("--working-tree", action="store_true", help="Explicitly include uncommitted allowed files for local review")
     parser.add_argument("--output", type=Path, help="New output directory; existing directories are never reused")
-    parser.add_argument("--standalone-exe", type=Path, help="Prebuilt StandalonePlayground.exe (the Jolt mini-game) to embed for the Mini-game tab; it is scanned and its hash recorded")
+    parser.add_argument("--standalone-exe", type=Path, help="Prebuilt StandalonePlayground.exe (the Jolt mini-game) to ship in UnhobbleX-files for the Mini-game tab; it is scanned and its hash recorded")
     args = parser.parse_args()
     try:
         versions(args.version, "0" * 64)

@@ -226,7 +226,7 @@ function Start-UnhobbleXDisplayRun([string]$GameDirectory,[string]$Loader,$Displ
             catch {throw "Cannot prepare this scene because '$name' is locked or inaccessible. A file lock can remain after the game has exited. Close any crash dialog; if the game is already closed and the lock persists, restart Windows. No display-launch files have been changed. Details: $($_.Exception.Message)"}
         }
     }
-    if(!$BackupRoot){$BackupRoot=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX\display-runs'}
+    if(!$BackupRoot){$BackupRoot=Join-Path $(if($env:UNHOBBLEX_DATA){$env:UNHOBBLEX_DATA}else{Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX'}) 'display-runs'}
     $run=Join-Path $BackupRoot ([Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($run)
     $entries=@();$i=0

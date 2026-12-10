@@ -187,7 +187,7 @@ if($DryRun){
 if(Test-UnhobbleXSceneGameRunning Borderlands2){throw 'Close the running BL2 game before the disposable benchmark.'}
 $id=[Guid]::NewGuid().ToString('N')
 if(-not $OutputDirectory){
-    $resultRoot=if(Test-Path -LiteralPath (Join-Path $UxRoot 'minisim')){Join-Path $UxRoot 'minisim\results'}else{Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX\benchmarks'}
+    $resultRoot=if(Test-Path -LiteralPath (Join-Path $UxRoot 'minisim')){Join-Path $UxRoot 'minisim\results'}else{Join-Path $(if($env:UNHOBBLEX_DATA){$env:UNHOBBLEX_DATA}else{Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX'}) 'benchmarks'}
     $label=if($BuiltInBenchmark){'bl2-benchmark'}else{'bl2-stress'}
     $OutputDirectory=Join-Path $resultRoot ((Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+$label+'-'+$HookMode+'-'+$id.Substring(0,8))
 }
@@ -301,13 +301,13 @@ try{
         else{Write-Output "Starting Bloodshot mixed-effects stress ($HookMode, $Threads threads). Six $PhaseSeconds-second firing/grenade phases after warmup."}
         $arguments=if($BuiltInBenchmark){$benchmarkArguments}else{$displayArguments+('-EXEC="'+[IO.Path]::GetFileName($cmd)+'"')}
         if($Diagnostics){$arguments+='-FORCELOGFLUSH'}
-        # WMI detaches the game from an agent's job while retaining the scene environment.
-        $startup=([wmiclass]'Win32_ProcessStartup').CreateInstance()
-        $startup.EnvironmentVariables=@(Get-ChildItem Env: | ForEach-Object {$_.Name+'='+$_.Value})
+        # An ordinary start: the game inherits this scene's environment (the PXPAR_* settings above). Not through WMI, which Windows
+        # Defender's behaviour detection counts against an unknown program.
+        $launch=New-Object Diagnostics.ProcessStartInfo $exe
+        $launch.Arguments=$arguments -join ' '; $launch.WorkingDirectory=$gameDir; $launch.UseShellExecute=$false
         $launchStarted=[DateTime]::UtcNow
-        $created=([wmiclass]'Win32_Process').Create(('"'+$exe+'" '+($arguments -join ' ')),$gameDir,$startup)
-        if($created.ReturnValue -ne 0){throw "WMI game launch failed: $($created.ReturnValue)"}
-        $process=[Diagnostics.Process]::GetProcessById([int]$created.ProcessId)
+        $process=[Diagnostics.Process]::Start($launch)
+        if(!$process){throw 'The game did not start.'}
     }finally{foreach($key in $environment.Keys){[Environment]::SetEnvironmentVariable($key,$environment[$key],'Process')}}
     if($BuiltInBenchmark){
         $limit=if($CloseAfterSeconds){$CloseAfterSeconds}else{$benchmarkSeconds+90}

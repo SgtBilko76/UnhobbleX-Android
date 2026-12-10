@@ -23,7 +23,7 @@ namespace UnhobbleX
         public override string ToString() { return Name; }
     }
 
-    // A take embedded as Take.<file>.json. The game launcher interprets its action data.
+    // A take is a recorded run in scripts\takes, named Take.<file>.json. The game launcher interprets its action data.
     public class SceneTake
     {
         public string Resource, Kind, Map, Title, ModeSchedule;
@@ -54,20 +54,19 @@ namespace UnhobbleX
         }
         public static TestScene[] Catalog()
         {
-            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("SceneCatalog.json"))
-            {
-                if (stream == null) throw new IOException("The scene catalog is missing from this build.");
-                using (var reader = new StreamReader(stream)) return new JavaScriptSerializer().Deserialize<TestScene[]>(reader.ReadToEnd());
-            }
+            return new JavaScriptSerializer().Deserialize<TestScene[]>(File.ReadAllText(AppFiles.Need("SceneCatalog.json")));
         }
 
         public static SceneTake[] Takes()
         {
-            var assembly = Assembly.GetExecutingAssembly(); var takes = new List<SceneTake>();
-            foreach (var name in assembly.GetManifestResourceNames().Where(n => n.StartsWith("Take.") && n.EndsWith(".json")).OrderBy(n => n))
+            var takes = new List<SceneTake>();
+            string folder = AppFiles.Root == null ? null : Path.Combine(AppFiles.Root, TakesFolder);
+            if (folder == null || !Directory.Exists(folder)) return takes.ToArray();
+            // A take is named Take.<file> after its file in scripts\takes, as the benchmark list refers to it.
+            foreach (var name in Directory.GetFiles(folder, "*.json").Select(f => "Take." + Path.GetFileName(f)).OrderBy(n => n, StringComparer.Ordinal))
                 try {
-                    using (var stream = assembly.GetManifestResourceStream(name)) using (var reader = new StreamReader(stream)) {
-                        var take = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 }.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
+                    {
+                        var take = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 }.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(folder, name.Substring(5))));
                         object kind, map, title, duration, schedule, measureFrom;
                         if (!take.TryGetValue("kind", out kind)) continue;
                         string format = kind as string;
@@ -81,61 +80,45 @@ namespace UnhobbleX
             return takes.ToArray();
         }
 
-        // Scripts are embedded so the distributed UnhobbleX.exe can launch scenes on its own.
-        // They run with this process's rights, so when the panel is elevated they must come from a folder that only administrators can write:
-        // an unelevated program of the same user could otherwise swap a script between extraction and launch and run it as administrator.
-        static string ExtractScripts()
+        const string TakesFolder = @"scripts\takes";
+        // The files a scene or game setup script may use, in the layout of UnhobbleX-files (and the source tree).
+        static readonly string[] SceneFiles = { "SceneCatalog.json", @"loader\PhysXLoader.dll", @"tools\SceneDisplay.ps1", @"tools\GamePaths.ps1",
+            @"tools\PhysXCallCapture.cs", @"tools\me_glass_asset.ps1", @"tools\me_quick_launch.ps1",
+            @"scripts\FixPhysx_SceneLauncher.ps1", @"scripts\ArkhamGOTY_Benchmark_Direct_TEST.ps1", @"scripts\ArkhamCity_Benchmark.ps1",
+            @"scripts\BL2_StressScene.ps1", @"scripts\BL2_EnableEnhanced.ps1", @"scripts\Cryo_TestScene.ps1", @"scripts\Mafia2_TestMode3.ps1",
+            @"scripts\Metro_TestScene.ps1", @"scripts\ME_EnableEnhanced.ps1", @"scripts\ME_TestMode3.ps1" };
+
+        // The scene scripts run from UnhobbleX-files (see AppFiles) where they are. They run with this process's rights, so an elevated panel
+        // first copies them to a folder that only administrators can write: an unelevated program of the same user could otherwise swap a
+        // script just before it runs as administrator.
+        static string adminCopy;
+        // The administrators-only copy is the one thing outside UnhobbleX's own folder: it goes when the panel closes.
+        internal static void RemoveAdminCopy()
         {
-            var assembly = Assembly.GetExecutingAssembly();
-            string id = assembly.ManifestModule.ModuleVersionId.ToString("N"), dir;
-            if (IsElevated()) {
-                string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "UnhobbleX");
-                string scenes = Path.Combine(root, "scenes");
-                dir = Path.Combine(scenes, id);
-                EnsureAdministratorsOnlyDirectory(root); EnsureAdministratorsOnlyDirectory(scenes); EnsureAdministratorsOnlyDirectory(dir);
+            if (adminCopy == null) return;
+            try { if (Directory.Exists(adminCopy)) Directory.Delete(adminCopy, true); } catch (Exception) { }
+        }
+        // The full path of the scene launcher script, in the folder the scripts run from.
+        static string LauncherScript()
+        {
+            foreach (var file in SceneFiles) AppFiles.Need(file);
+            if (!IsElevated()) return AppFiles.Need(@"scripts\FixPhysx_SceneLauncher.ps1");
+            string id = Assembly.GetExecutingAssembly().ManifestModule.ModuleVersionId.ToString("N");
+            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "UnhobbleX");
+            string scenes = Path.Combine(root, "scenes"), dir = Path.Combine(scenes, id);
+            EnsureAdministratorsOnlyDirectory(root); EnsureAdministratorsOnlyDirectory(scenes); EnsureAdministratorsOnlyDirectory(dir);
+            adminCopy = root;
+            // One copy per panel build: copies from earlier builds are removed (best effort; one in use by a running scene stays until next time).
+            try { foreach (var old in Directory.GetDirectories(scenes)) if (!string.Equals(Path.GetFileName(old), id, StringComparison.OrdinalIgnoreCase)) try { Directory.Delete(old, true); } catch (Exception) { } } catch (Exception) { }
+            var files = SceneFiles.ToList();
+            string takes = Path.Combine(AppFiles.Root, TakesFolder);
+            if (Directory.Exists(takes)) files.AddRange(Directory.GetFiles(takes, "*.json").Select(f => Path.Combine(TakesFolder, Path.GetFileName(f))));
+            foreach (var file in files) {
+                string target = Path.Combine(dir, file);
+                Directory.CreateDirectory(Path.GetDirectoryName(target));   // inherits the administrators-only list
+                WriteVerified(File.ReadAllBytes(Path.Combine(AppFiles.Root, file)), target);
             }
-            else {
-                dir = Path.Combine(Path.GetTempPath(), "UnhobbleX", "scenes", id);
-                Directory.CreateDirectory(dir);
-            }
-            foreach (var name in new[] { "SceneCatalog.json", "FixPhysx_SceneLauncher.ps1", "ArkhamGOTY_Benchmark_Direct_TEST.ps1", "ArkhamCity_Benchmark.ps1", "BL2_StressScene.ps1", "BL2_EnableEnhanced.ps1", "Cryo_TestScene.ps1", "Mafia2_TestMode3.ps1", "PhysXCallCapture.cs", "Metro_TestScene.ps1" })
-                using (var input = assembly.GetManifestResourceStream(name))
-                {
-                    if (input == null) throw new IOException("The scene launcher is missing from this build: " + name);
-                    WriteVerified(input, Path.Combine(dir, name));
-                }
-            foreach (var name in new[] { "ME_EnableEnhanced.ps1", "ME_TestMode3.ps1", "me_glass_asset.ps1", "me_quick_launch.ps1" }) {
-                using (var input = assembly.GetManifestResourceStream(name)) {
-                    if (input == null) throw new IOException("Missing Mirror's Edge resource: " + name);
-                    string outputPath = Path.Combine(dir, name.StartsWith("me_") ? "tools" : "", name);
-                    Directory.CreateDirectory(Path.GetDirectoryName(outputPath));
-                    WriteVerified(input, outputPath);
-                }
-            }
-            foreach (var name in assembly.GetManifestResourceNames().Where(n => n.StartsWith("Take.") && n.EndsWith(".json")))
-                using (var input = assembly.GetManifestResourceStream(name)) {
-                    string takes = Path.Combine(dir, "takes"); Directory.CreateDirectory(takes);
-                    WriteVerified(input, Path.Combine(takes, name.Substring(5)));
-                }
-            using (var input = assembly.GetManifestResourceStream("SceneDisplay.ps1")) {
-                if(input==null)throw new IOException("Missing scene display profiles");
-                string tools=Path.Combine(dir,"tools");Directory.CreateDirectory(tools);
-                WriteVerified(input, Path.Combine(tools,"SceneDisplay.ps1"));
-            }
-            using (var input = assembly.GetManifestResourceStream("GamePaths.ps1")) {
-                if (input == null) throw new IOException("Missing game discovery resource");
-                string tools = Path.Combine(dir, "tools"); Directory.CreateDirectory(tools);
-                WriteVerified(input, Path.Combine(tools, "GamePaths.ps1"));
-            }
-            // Protected BL2 previews replace and restore the game's loader.
-            // Supply the same current DLL even in the standalone distribution.
-            using (var input = assembly.GetManifestResourceStream("PhysXLoader.dll")) {
-                if (input == null) throw new IOException("This panel does not contain the BL2 preview loader. Rebuild it with PhysXLoader.dll.");
-                string loaderDir = Path.Combine(dir, "loader");
-                Directory.CreateDirectory(loaderDir);
-                WriteVerified(input, Path.Combine(loaderDir, "PhysXLoader.dll"));
-            }
-            return Path.Combine(dir, "FixPhysx_SceneLauncher.ps1");
+            return Path.Combine(dir, @"scripts\FixPhysx_SceneLauncher.ps1");
         }
 
         static bool IsElevated()
@@ -144,11 +127,9 @@ namespace UnhobbleX
             catch (Exception) { return false; }
         }
 
-        // Leaves a file that already holds the embedded bytes alone (a running script may have it open), otherwise writes it and reads it back.
-        static void WriteVerified(Stream input, string path)
+        // Leaves a file that already holds these bytes alone (a running script may have it open), otherwise writes it and reads it back.
+        static void WriteVerified(byte[] bytes, string path)
         {
-            byte[] bytes;
-            using (var copy = new MemoryStream()) { input.CopyTo(copy); bytes = copy.ToArray(); }
             if (File.Exists(path) && SameBytes(File.ReadAllBytes(path), bytes)) return;
             File.WriteAllBytes(path, bytes);
             if (!SameBytes(File.ReadAllBytes(path), bytes)) throw new IOException("A launcher file changed while it was being written: " + Path.GetFileName(path));
@@ -200,7 +181,7 @@ namespace UnhobbleX
 
         static void RunEnhancedSetup(GameInfo game, bool remove, bool dryRun)
         {
-            string script = Path.Combine(Path.GetDirectoryName(ExtractScripts()), game.Def.AppId == 17410 ? "ME_EnableEnhanced.ps1" : "BL2_EnableEnhanced.ps1");
+            string script = Path.Combine(Path.GetDirectoryName(LauncherScript()), game.Def.AppId == 17410 ? "ME_EnableEnhanced.ps1" : "BL2_EnableEnhanced.ps1");
             var info = new ProcessStartInfo(PowerShellPath, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + Quote(script) + " -GameDirectory " + Quote(game.Dir) + (remove ? " -Remove" : "") + (dryRun ? " -DryRun" : "")) {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
             };
@@ -224,7 +205,7 @@ namespace UnhobbleX
         {
             var preset = take == null ? null : Takes().FirstOrDefault(t => t.Resource == take);
             if(preset != null && !string.IsNullOrEmpty(preset.ModeSchedule)) hookMode = "enhanced";
-            string script = ExtractScripts();
+            string script = LauncherScript();
             string args = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + Quote(script)
                 + " -Game " + scene.Game + " -SceneId " + scene.Id + " -GameDirectory " + Quote(game.Dir)
                 + " -ControlPanelPid " + Process.GetCurrentProcess().Id + " -CloseAfterSeconds " + seconds + " -HookMode " + hookMode;
@@ -776,7 +757,10 @@ namespace UnhobbleX
                 var previous = runner;
                 int previousPid = previous != null ? previous.Id : 0;
                 string previousReceipt = cleanupReceipt;
-                string nextReceipt = Path.Combine(Path.GetTempPath(), "UnhobbleX-scene-cleanup-" + Guid.NewGuid().ToString("N") + ".txt");
+                // Receipts live in UnhobbleX's data folder; one left by a run that ended early is removed once it is a day old.
+                string receipts = DataFolder.In("scene-receipts"); Directory.CreateDirectory(receipts);
+                try { foreach (var old in Directory.GetFiles(receipts, "*.txt")) if (old != previousReceipt && File.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddDays(-1)) File.Delete(old); } catch (Exception) { }
+                string nextReceipt = Path.Combine(receipts, "scene-cleanup-" + Guid.NewGuid().ToString("N") + ".txt");
                 launchPending = true;
                 var outputState = new RunOutput();
                 lock (logLock) { log.Length = 0; runOutput = outputState; }

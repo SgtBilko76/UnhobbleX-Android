@@ -126,11 +126,9 @@ namespace UnhobbleX
             loaderTried = true;
             try
             {
-                using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("PhysXLoader.dll"))
-                    if (s != null) { loader = new byte[s.Length]; int o = 0; while (o < loader.Length) { int n = s.Read(loader, o, loader.Length - o); if (n <= 0) break; o += n; } return loader; }
-                string here = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-                foreach (var p in new[] { Path.Combine(here, "PhysXLoader.dll"), Path.Combine(here, @"..\..\loader\PhysXLoader.dll") })      // release zip / source clone
-                    if (File.Exists(p)) { var b = File.ReadAllBytes(p); if (IsOurs(b)) { loader = b; return loader; } }
+                // UnhobbleX-files\loader in the release ZIP, loader\ in a source checkout (see AppFiles).
+                string folder = AppFiles.Root, p = folder == null ? null : Path.Combine(folder, @"loader\PhysXLoader.dll");
+                if (p != null && File.Exists(p)) { var b = File.ReadAllBytes(p); if (IsOurs(b)) loader = b; }
             }
             catch (Exception) { }
             return loader;
@@ -227,12 +225,11 @@ namespace UnhobbleX
             l.Add(p);
         }
 
-        static string SettingsFile { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"UnhobbleX\folders.txt"); } }
-        static string OldSettingsFile { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"FixPh" + @"ysx\folders.txt"); } }   // name of the project until 2026-10-09
+        static string SettingsFile { get { return DataFolder.In("folders.txt"); } }
         public static List<string> CustomFolders()
         {
             var l = new List<string>();
-            foreach (var file in new[] { SettingsFile, OldSettingsFile })
+            foreach (var file in new[] { SettingsFile })
                 try { if (File.Exists(file)) foreach (var s in File.ReadAllLines(file)) if (s.Trim().Length > 0) AddUnique(l, s.Trim()); } catch (Exception) { }
             return l;
         }
@@ -893,6 +890,7 @@ namespace UnhobbleX
             if (!File.Exists(par)) File.WriteAllText(par, DefaultThreads(g.Def).ToString());   // keep the user's own startup default
             if (WantsPin(g)) { if (!PinnedCurrent(g)) Pin(g); }
             else { string pin = Path.Combine(g.Dir, PinnedDir); if (Directory.Exists(pin)) Directory.Delete(pin, true); }   // e.g. a fully supported runtime was installed since
+            try { ShortcutSettings.CopyTo(g.Dir); } catch (IOException) { } catch (UnauthorizedAccessException) { }   // the loader reads custom keys from its own folder
             Inspect(g);
         }
 
@@ -910,7 +908,7 @@ namespace UnhobbleX
                 else throw new NoBackupException("There is no backup of the game's original PhysXLoader.dll in this folder.");
             }
             if (AddedLoader(g)) File.Delete(Path.Combine(g.Dir, AddedLoaderMarker));
-            foreach (var n in new[] { "physx_par.txt", "physx_processor.txt", "physx_loader.log", "unhobblex_working.txt", MainForm.SceneRunMarker }) { string p = Path.Combine(g.Dir, n); if (File.Exists(p)) File.Delete(p); }
+            foreach (var n in new[] { "physx_par.txt", "physx_processor.txt", "physx_loader.log", "unhobblex_working.txt", ShortcutSettings.GameCopyName, MainForm.SceneRunMarker }) { string p = Path.Combine(g.Dir, n); if (File.Exists(p)) File.Delete(p); }
             string pin = Path.Combine(g.Dir, PinnedDir); if (Directory.Exists(pin)) Directory.Delete(pin, true);   // only our own loader looks there
             Inspect(g);
         }
@@ -942,6 +940,7 @@ namespace UnhobbleX
                 long now=Stopwatch.GetTimestamp();
                 if(force || cached==null || cachedGeneration!=version || now-stamp>5*Stopwatch.Frequency) {
                     cached=new Snapshot {Games=Installer.FindGames(),HasNvidia=Installer.HasNvidiaGpu(),PhysXOnGpu=Installer.PhysXOnGpu()};
+                    try {ShortcutSettings.SyncGames(cached.Games);} catch(Exception) {}   // copies only what changed; games set up before a shortcut change catch up here
                     cachedGeneration=version;stamp=Stopwatch.GetTimestamp();
                 }
                 var games=new List<GameInfo>();foreach(var game in cached.Games)games.Add(Copy(game));

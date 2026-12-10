@@ -728,7 +728,7 @@ namespace UnhobbleX
         internal static int FixedBudget = 70;
         // scene, game, seconds, output, launcher hook mode (off / all / enhanced), cleanup receipt, Metro SSAA
         internal static Func<TestScene,GameInfo,int,DataReceivedEventHandler,string,string,string,Process> LauncherOverride = null;
-        internal static string ResultsRoot {get{return ResultsRootOverride??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"UnhobbleX","benchmarks","panel-runs");}}
+        internal static string ResultsRoot {get{return ResultsRootOverride??DataFolder.In("benchmarks","panel-runs");}}
         readonly Panel content=new BufferedContentPanel();
         readonly ResizeLayoutScheduler resizeLayout;
         ControlBoundsBatch layoutBounds;
