@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "kind": "mafia-street-take",
+  "scene": "distillery-street",
+  "title": "Distillery street · Thompson 1928",
+  "recorded": "2026-12-01",
+  "duration": 24,
+  "bursts": [
+    { "aim_ms": 0, "fire_ms": 1402, "release_ms": 5403, "target_cm": [-155163, -10387, -1564] },
+    { "aim_ms": 6822, "fire_ms": 8014, "release_ms": 12003, "target_cm": [-154501, -9860, -1748] },
+    { "aim_ms": 13409, "fire_ms": 14617, "release_ms": 18615, "target_cm": [-153285, -10394, -1194] }
+  ]
+}

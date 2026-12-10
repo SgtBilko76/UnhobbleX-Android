@@ -158,7 +158,7 @@ namespace UnhobbleX
         [DllImport("user32.dll")] static extern bool EndDeferWindowPos(IntPtr batch);
         readonly Dictionary<Control, Rectangle> bounds = new Dictionary<Control, Rectangle>();
         readonly List<Control> order = new List<Control>();
-        readonly HashSet<Control> repaint = new HashSet<Control>();
+        readonly HashSet<Control> repaint = new HashSet<Control>(), moved = new HashSet<Control>();
         public Rectangle Get(Control control) { Rectangle value; return bounds.TryGetValue(control, out value) ? value : control.Bounds; }
         public void Set(Control control, Rectangle value)
         {
@@ -184,7 +184,7 @@ namespace UnhobbleX
             foreach(var control in order) {
                 if(control.Bounds==bounds[control])continue;
                 changed=true;
-                repaint.Add(control);if(control.Parent!=null)repaint.Add(control.Parent);
+                moved.Add(control);if(control.Parent!=null)repaint.Add(control.Parent);
                 if(control.Parent==null){control.Bounds=bounds[control];continue;}
                 List<Control> siblings;
                 if(!groups.TryGetValue(control.Parent,out siblings)){groups[control.Parent]=siblings=new List<Control>();parents.Add(control.Parent);}
@@ -215,7 +215,12 @@ namespace UnhobbleX
             } finally {foreach(var parent in parents)parent.ResumeLayout(false);}
             return true;
         }
-        public void InvalidateChanges() {foreach(var control in repaint)if(!control.IsDisposed)control.Invalidate();}
+        // A moved window's old pixels were discarded without a repaint (NOCOPYBITS | NOREDRAW), its child windows' too: repaint those with their
+        // children, or labels and buttons inside a moved panel keep showing whatever was at their new place. Parents repaint the spots left behind.
+        public void InvalidateChanges() {
+            foreach(var control in moved)if(!control.IsDisposed)control.Invalidate(true);
+            foreach(var control in repaint)if(!control.IsDisposed && !moved.Contains(control))control.Invalidate();
+        }
         static int Depth(Control control) {int depth=0;for(var parent=control.Parent;parent!=null;parent=parent.Parent)depth++;return depth;}
     }
 
@@ -692,14 +697,14 @@ namespace UnhobbleX
                 {
                     bool anyOn = !Gpu || Array.IndexOf(On, (byte)1) >= 0;
                     if (anyOn) { g.FillRectangle(on, padL + 8, h - padB - 24, 8, 8); g.DrawString("UnhobbleX (multithreaded)", f, txt, padL + 20, h - padB - 27); }
-                    g.FillRectangle(off, padL + 8, h - padB - 12, 8, 8); g.DrawString(Gpu ? "NVIDIA GPU PhysX (graphics card)" : "Original PhysX (one thread)", f, txt, padL + 20, h - padB - 15);
+                    g.FillRectangle(off, padL + 8, h - padB - 12, 8, 8); g.DrawString(Gpu ? "Hardware PhysX (GPU)" : "Stock PhysX (1 thread)", f, txt, padL + 20, h - padB - 15);
                 }
             }
         }
     }
 
-    // "Hobble meter": a team of stickmen hauling the physics load. What the game asks of PhysX is the cargo (pebble ... crate ... fridge ... piano ...
-    // car, sized by the single-thread-equivalent PhysX work per frame); the strength is the thread count (one stickman when the hook is off,
+    // "Hobble meter": a team of stickmen hauling the physics load. What the game asks of PhysX is the cargo (an empty cart ... a crate ... an x87 anvil ...
+    // a full cart ... everything, sized by the single-thread-equivalent PhysX work per frame); the strength is the thread count (one stickman when the hook is off,
     // one per thread when it is on). How hard they strain comes from the measured share of every frame the physics actually takes, so a light
     // scene is easy even for a single thread, and a heavy one is only a trudge until the team gets its hands on the rope.
     partial class HobblePanel : Panel
@@ -708,13 +713,15 @@ namespace UnhobbleX
         // inputs (set by the main form about 4x a second; everything is smoothed here)
         public double Fps = double.NaN;                      // NaN = no frame data yet: the waiting-for-a-game scene
         public bool On, HasPhysics; public int Threads = 1;
+        public int Workers = 1;                              // threads that actually took part in the recent physics steps (the rest hold the rope without pulling)
         public double Load, Share, Speedup = 1;              // PhysX work per frame (ms, one-thread equivalent), share of the frame it takes, measured speed-up
         public bool OnGpu;                                   // NVIDIA GPU PhysX: the graphics card hauls everything (rendering, shading and the PhysX effects); the CPU threads sit it out
         // smoothed state
-        bool primed; double sLoad, sShare, sT, sLogFps, sAnch, teamF = 1, leadX = -1;
+        bool primed; double sLoad, sShare, sT, sLogFps, sAnch, teamF = 1, workF = 1, leadX = -1;
+        // sT = pace from the frame rate (how fast the game goes); the strain (lean, colour, sweat) comes from the physics share of the frame, Strain()
         // sAnch = how much of the slowness is NOT physics (0..1): the "game logic" load piled on top of the cargo (container, plus AI and DRM crates), heavier the worse it gets
         readonly ReadableToolTip tip = new ReadableToolTip { InitialDelay = 450, ReshowDelay = 100, AutoPopDelay = 15000 }; string tipText = "";
-        const string Help = "The team hauls the physics workload.\n\nHeavier cargo means more physics work per frame. More threads add pullers; Off uses one. Lower FPS slows the team and warms its colours.\n\nThe bar shows how much frame time the recorded physics stages take. Extra cargo represents time spent elsewhere in the game.";
+        const string Help = "The team hauls each frame's physics work.\n\nHeavier cargo means more physics per frame. More threads means more pullers (Original PhysX uses one); grey ones didn't help in the last steps.\n\nThe frame rate sets how fast the team goes. How hard they lean, and their colour, show how much of each frame physics takes (the bar). When the game itself is the slow part, an orange GAME LOGIC box rides on top.";
         void UpdateHelp(string reading)
         {
             string text = Help + "\n\n" + reading;
@@ -740,11 +747,14 @@ namespace UnhobbleX
         static readonly double[] ClassMs = { 0.5, 1.5, 3.0, 5.5, 9.2 };
         // a plain "team green" accent (an evocative colour, not anybody's logo or exact brand value)
         static readonly Color Lime = Color.FromArgb(120, 196, 40), LimeDark = Color.FromArgb(48, 98, 20);
-        // the trailer is always the same; each class piles one more thing on it: crate, barrel, x87 anvil, mega graphics card, closed-source safe, (the card is always the same size, GpuScale; everything appears and disappears instantly)
-        static readonly string[] CargoName = { "an empty trailer", "a trailer with a crate", "a crate and a barrel", "an anvil of x87", "a mega graphics card", "a padlocked safe" };
+        // the trailer is always the same; each class piles one more thing on it: crate, barrel, x87 anvil, graphics card (a full cart), closed-source safe on top (everything),
+        // (the card is always the same size, GpuScale; everything appears and disappears instantly).  The names match the overlay's k_cargo.
+        static readonly string[] CargoName = { "an empty cart", "a crate", "a crate and a barrel", "an x87 anvil", "a full cart", "everything" };
         const float TrailerW = 92, GpuScale = 1f;
         const double need = 26 + 36 * GpuScale;               // scene height (in deck units) the view is fitted to: the tall card plus the deck; fixed, so nothing zooms
-        const double FullStrain = 0.45;                      // physics taking this share of every frame = the team is at its limit
+        const double FullStrain = 0.6;                       // physics taking this share of every frame = the team is at its limit (a quarter of the frame reads "steady")
+        const double LogicShown = 0.25;                      // the game-logic box and its caption appear together from this much unexplained slowness
+        double Strain() { return HasPhysics ? Math.Max(0, Math.Min(1, sShare / FullStrain)) : 0; }
 
         // effort (0 relaxed .. 1 flat out) from the frame rate: green from ~100 fps, yellowish below 60, straining (orange/red) below 40
         static double Effort(double fps)
@@ -772,20 +782,28 @@ namespace UnhobbleX
         static double Pulse(double x, double a, double b, double edge) { return Smooth((x - a) / edge) * (1 - Smooth((x - b) / edge)); }
 
         // scene geometry; a short panel (tight) drops the title row and tucks the scene up under the commentary
-        struct Geom { public float w, h, gy, sc, cargoW, gap, xMin, xRight; public bool tight; public int nDraw; }
+        // a very short panel (tiny, under 64 px) has no room for a caption row above the scene: the caption goes on the left (x0 is where the scene starts) and the scene
+        // uses the whole height, so it stays readable instead of shrinking to a smudge
+        struct Geom { public float w, h, gy, sc, cargoW, gap, xMin, xRight, x0; public bool tight, tiny; public int nDraw; }
         Geom Gm(float w, float h)
         {
-            var o = new Geom(); o.w = w; o.h = h; o.tight = h < 100; o.gy = h - (h < 64 ? 6 : 14); float top = o.tight ? 24 : 44;
-            o.sc = Math.Max(h < 64 ? 0.12f : 0.5f, Math.Min(1.4f, (o.gy - top - 10) / (float)need));
+            var o = new Geom(); o.w = w; o.h = h; o.tight = h < 100; o.tiny = h < 64; o.gy = h - (o.tiny ? 6 : 14); float top = o.tiny ? 2 : o.tight ? 24 : 44;
+            o.x0 = o.tiny ? (float)Math.Round(w * 0.40) : 0;
+            o.sc = Math.Max(o.tiny ? 0.2f : 0.5f, Math.Min(1.4f, (o.gy - top - (o.tiny ? 4 : 10)) / (float)need));
             o.cargoW = TrailerW * o.sc; float rope = 16 * o.sc;
             int n = Math.Max(1, Math.Min(12, Threads));
-            float anchorRoom = 0;
-            float span = (w - 70) - (12 + o.cargoW + rope + anchorRoom);     // room for the team's length
+            float span = (w - 70) - (o.x0 + 12 + o.cargoW + rope);            // room for the team's length
             float gap = 22 * o.sc;
             if (n > 1) gap = Math.Max(12 * o.sc, Math.Min(gap, span / (n - 1)));
             o.gap = gap; o.nDraw = n > 1 ? Math.Max(1, Math.Min(n, (int)(span / gap) + 1)) : 1;
-            o.xMin = 12 + anchorRoom + o.cargoW + rope + 10 * o.sc + (o.nDraw - 1) * gap; o.xRight = Math.Max(o.xMin + 24, w - 40);
+            o.xMin = o.x0 + 12 + o.cargoW + rope + 10 * o.sc + (o.nDraw - 1) * gap; o.xRight = Math.Max(o.xMin + 24, w - 40);
             return o;
+        }
+        // the caption of a tiny panel: up to two lines on the left of the scene
+        void TinyCaption(Graphics g, string text, Color c, Geom gm)
+        {
+            using (var b = new SolidBrush(c)) using (var f = new StringFormat { Trimming = StringTrimming.EllipsisWord, LineAlignment = StringAlignment.Center })
+                g.DrawString(text, head, b, new RectangleF(10, 2, gm.x0 - 16, gm.h - 4), f);
         }
 
         // One animation frame.  Returns false when there is nothing to animate (the pacer then polls slowly), true otherwise.
@@ -801,7 +819,7 @@ namespace UnhobbleX
                 if (!primed) { sLogFps = Math.Log(Math.Max(Fps, 1.0)); leadX = -1; primed = true; }
                 sLogFps += (Math.Log(Math.Max(Fps, 1.0)) - sLogFps) * (1 - Math.Exp(-dt / 0.35));
                 sT = Effort(Math.Exp(sLogFps)); idleT += dt;
-                UpdateHelp(string.Format("NVIDIA GPU PhysX: frame {0:0.0} ms. The graphics card renders, shades and simulates the PhysX effects in the same frame; CPU-side PhysX timing is not measured in this mode.", 1000.0 / Math.Exp(sLogFps)));
+                UpdateHelp(string.Format("GPU PhysX: frame {0:0.0} ms. The graphics card draws the game and runs PhysX in the same frame, so there's no CPU physics to time.", 1000.0 / Math.Exp(sLogFps)));
                 var gg = Gm(Width / dpi, Height / dpi);
                 double sg = 1.25 - 1.1 * sT;
                 phase += dt * (3 + 9 * sg);
@@ -812,7 +830,7 @@ namespace UnhobbleX
                 return true;
             }
             double tl = HasPhysics ? Load : 0, ts = HasPhysics ? Share : 0;
-            if (!primed) { sLoad = tl; sShare = ts; sT = Effort(Fps); cls = ClassOf(sLoad); sLogFps = Math.Log(Math.Max(Fps, 1.0)); teamF = Math.Max(1, Math.Min(12, Threads)); leadX = -1; primed = true; }
+            if (!primed) { sLoad = tl; sShare = ts; sT = Effort(Fps); cls = ClassOf(sLoad); sLogFps = Math.Log(Math.Max(Fps, 1.0)); teamF = Math.Max(1, Math.Min(12, Threads)); workF = Math.Max(1, Math.Min(teamF, Workers)); leadX = -1; primed = true; }
             double a = 1 - Math.Exp(-dt / 0.6);
             sLoad += (tl - sLoad) * a; sShare += (ts - sShare) * a;
             // cargo class with hysteresis; items appear and disappear instantly
@@ -820,14 +838,17 @@ namespace UnhobbleX
             else if (cls > 0 && sLoad < ClassMs[cls - 1] * 0.90) cls = ClassOf(sLoad);
             sLogFps += (Math.Log(Math.Max(Fps, 1.0)) - sLogFps) * (1 - Math.Exp(-dt / 0.35));
             sT = Effort(Math.Exp(sLogFps));
-            // the game-logic trailer: slowness that physics cannot explain (the physics share of the frame is small), strongest when the frame rate is really low
-            double tAnch = HasPhysics ? sT * Math.Max(0, Math.Min(1, 1 - sShare / 0.35)) : sT;
+            // the game-logic trailer: slowness that physics cannot explain (the physics share of the frame is small), strongest when the frame rate is really low;
+            // nothing while the physics is still being measured (no physics timing yet says nothing about where the time goes)
+            double tAnch = HasPhysics ? sT * Math.Max(0, Math.Min(1, 1 - sShare / 0.35)) : Load < 0 ? 0 : sT;
             sAnch += (tAnch - sAnch) * (1 - Math.Exp(-dt / 0.5));
             double frameMs = 1000.0 / Math.Exp(sLogFps);
-            string tt = HasPhysics ? string.Format("Frame {0:0.0} ms = measured physics stages {1:0.0} ms + everything else {2:0.0} ms", frameMs, Math.Min(frameMs, Share * frameMs), Math.Max(0, frameMs - Share * frameMs)) : "No physics-stage timing is available, or no measured stage work was recorded.";
+            string tt = HasPhysics ? string.Format("Frame {0:0.0} ms: physics {1:0.0} ms, everything else {2:0.0} ms.", frameMs, Math.Min(frameMs, Share * frameMs), Math.Max(0, frameMs - Share * frameMs)) : Load < 0 ? "No physics timing yet." : "No physics work in recent frames.";
             UpdateHelp(tt);
             var gm = Gm(Width / dpi, Height / dpi);
             teamF += (gm.nDraw - teamF) * (1 - Math.Exp(-dt / 0.25));
+            int thr = Math.Max(1, Threads);                                  // (more threads than drawn pullers: the same share of them pulls)
+            workF += (Math.Max(1, Math.Round(gm.nDraw * (double)Math.Min(Math.Max(1, Workers), thr) / thr)) - workF) * (1 - Math.Exp(-dt / 0.4));
             double s = 1.25 - 1.1 * sT;                                      // 1.25 = sprinting, 0.15 = crawling
             phase += dt * (3 + 9 * s);
             double v = 20 + 170 * s; scroll += dt * v; roll += dt * v / Math.Max(3.0, 7 * gm.sc);
@@ -955,15 +976,15 @@ namespace UnhobbleX
                 case 4:
                     Gpu(g, l, y0, GpuScale, sc, roll);
                     break;
-                case 5:
-                    using (var path = RoundRect(l, y0 - 14 * sc, bw * sc, 14 * sc, 2 * sc))
+                case 5:                                                                         // (drawn from by: on top of the crate, not over it)
+                    using (var path = RoundRect(l, by - 14 * sc, bw * sc, 14 * sc, 2 * sc))
                     {
-                        using (var b = new LinearGradientBrush(new RectangleF(l, y0 - 14 * sc, bw * sc, 14 * sc), Color.FromArgb(140, 214, 64), LimeDark, 90f)) g.FillPath(b, path);
+                        using (var b = new LinearGradientBrush(new RectangleF(l, by - 14 * sc, bw * sc, 14 * sc), Color.FromArgb(140, 214, 64), LimeDark, 90f)) g.FillPath(b, path);
                         using (var p = new Pen(edge, 1.3f)) g.DrawPath(p, path);
                     }
-                    using (var p = new Pen(Color.FromArgb(235, 240, 235), 1.4f)) g.DrawEllipse(p, l + 3 * sc, y0 - 11 * sc, 6 * sc, 6 * sc);                      // dial
-                    using (var b = new SolidBrush(Color.FromArgb(240, 200, 70))) g.FillRectangle(b, l + 10 * sc, y0 - 8 * sc, 5 * sc, 4.5f * sc);                // padlock
-                    using (var p = new Pen(Color.FromArgb(220, 224, 232), 1.2f)) g.DrawArc(p, l + 10.6f * sc, y0 - 11 * sc, 3.8f * sc, 5 * sc, 180, 180);
+                    using (var p = new Pen(Color.FromArgb(235, 240, 235), 1.4f)) g.DrawEllipse(p, l + 3 * sc, by - 11 * sc, 6 * sc, 6 * sc);                      // dial
+                    using (var b = new SolidBrush(Color.FromArgb(240, 200, 70))) g.FillRectangle(b, l + 10 * sc, by - 8 * sc, 5 * sc, 4.5f * sc);                // padlock
+                    using (var p = new Pen(Color.FromArgb(220, 224, 232), 1.2f)) g.DrawArc(p, l + 10.6f * sc, by - 11 * sc, 3.8f * sc, 5 * sc, 180, 180);
                     break;
                 default:
                     break;
@@ -979,7 +1000,7 @@ namespace UnhobbleX
             float y0 = gy - 15 * sc;
             var st = g.Save(); g.TranslateTransform(0, sag);
             for (int t = 1; t <= cls; t++) Item(g, t, x, y0, sc, 1, roll);
-            if (heavy > 0.03) DrawLogic(g, cls, x, y0, sc, heavy);
+            if (heavy > LogicShown) DrawLogic(g, cls, x, y0, sc, heavy);
             using (var b = new SolidBrush(Color.FromArgb(96, 104, 118))) g.FillRectangle(b, x + 3 * sc, y0, 78 * sc, 4 * sc);
             using (var b = new SolidBrush(Lime)) g.FillRectangle(b, x + 3 * sc, y0, 78 * sc, 1.6f * sc);
             using (var p = new Pen(Color.FromArgb(96, 104, 118), 2.4f * sc) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(p, x + 78 * sc, y0 + 2 * sc, x + (TrailerW - 2) * sc, gy - 9 * sc);   // tow bar
@@ -1004,7 +1025,7 @@ namespace UnhobbleX
             double tap = Math.Max(1 - Smooth((cyc - 2.6) / 0.4), Smooth((cyc - 8.4) / 0.5));
             float lift = (float)(tap * Math.Max(0, Math.Sin(it * 7)) * 3.5 * sc);
             Color col = Color.FromArgb(150, 170, 205);
-            float x = Math.Max(150 * sc, w * 0.5f), breath = (float)(Math.Sin(it * 2.2) * 0.7 * sc);
+            float x = Math.Max(gm.x0 + 150 * sc, gm.x0 + (w - gm.x0) * 0.5f), breath = (float)(Math.Sin(it * 2.2) * 0.7 * sc);
             float cx0 = x - 46 * sc - TrailerW * sc;
             var hip = new PointF(x, gy - 25 * sc + breath);
             double up = Math.PI - (0.03 + 0.10 * watch);
@@ -1034,22 +1055,44 @@ namespace UnhobbleX
             }
             using (var tb = new SolidBrush(Color.FromArgb((int)(220 * shrug), Theme.Bright))) g.DrawString("?", head, tb, headC.X + 8 * sc, headC.Y - 20 * sc);
             using (var tb = new SolidBrush(Color.FromArgb((int)(200 * watch), Theme.Text))) g.DrawString("...", head, tb, headC.X + 8 * sc, headC.Y - 20 * sc);
-            using (var gr = new SolidBrush(Color.FromArgb(150, 170, 205))) g.DrawString("Waiting for a game" + new string('.', (int)(it * 1.5) % 4), head, gr, 10, tight ? 4 : 21);
+            string wait = "Waiting for a game" + new string('.', (int)(it * 1.5) % 4);
+            if (gm.tiny) TinyCaption(g, wait, Color.FromArgb(150, 170, 205), gm);
+            else using (var gr = new SolidBrush(Color.FromArgb(150, 170, 205))) g.DrawString(wait, head, gr, 10, tight ? 4 : 21);
         }
 
         // Rotating one-liners in the title row. Pure parody, text only: no logos, no brand colours, nobody is named.
+        // Pools: 0 no game yet, 1 light load, 2 one thread under a heavy load (plus the cargo lines below), 3 several threads, 4 the game itself is the slow part (plain explanations),
+        // 5 no game yet in GPU PhysX mode.
         static readonly string[][] Jokes = {
-            new[] { "Compiling excuses for single-threaded code...", "Team Green's PhysX waits too. On one thread.", "Tip: nothing says \"optimized\" like x87 math in 2024." },
-            new[] { "Light physics: one thread copes. For once.", "Nothing to haul. Team Green takes the credit.", "Look at him go. Not in the plan." },
-            new[] { "Cargo handling by Team Green. Pure coincidence.", "One thread, sixteen cores. Not on purpose.", "x87: the finest instruction set of 1997.", "A GPU would fix this. Funny how that works.", "\"Optimized\" by Team Green. Allegedly, 2008.", "The anvil is x87. The weight is Team Green's.", "Mega graphics card: sold separately, of course.", "Team Green: have you tried buying more?", "The safe is locked. Proprietary, naturally." },
-            new[] { "Many hands, light work. Mind the x87, though.", "Teamwork: a concept Team Green forgot.", "Forced to share the load. Team Green can't relate.", "Ancient x87 math, modern teamwork." },
-            new[] { "The cart counts measured physics stages.", "Other physics and rendering can add work.", "Low FPS alone cannot identify the bottleneck.", "Some frame work happens outside this meter." }
+            new[] { "Compiling excuses for single-threaded code...", "PhysX is waiting too. On one thread, naturally.", "Nothing says \"optimized\" like x87 math." },
+            new[] { "Light physics: one thread copes. For once.", "Nothing to haul. Team Green takes the credit.", "One thread, no sweat. Enjoy it while it lasts." },
+            new[] { "x87: cutting-edge floating point, circa 1980.", "Built for x87 long after SSE2 was everywhere.", "A GPU would fix this. Funny how that works.", "Team Green: have you tried buying more?" },
+            new[] { "Many hands, light work. Mind the x87, though.", "Forced to share the load. Team Green can't relate.", "Ancient x87 math, modern teamwork." },
+            new[] { "The orange box is the game's own work, not physics.", "Low FPS doesn't always mean physics.", "More threads can't speed up the game's own work." },
+            new[] { "The graphics card is warmed up and waiting.", "GPU PhysX: one card will do it all.", "The CPU threads already booked the bench." }
         };
+        // Pool 2 also counts this PC's idle threads and jokes about the cargo, but only about items that are on the cart right now.
+        string[] pool2; int pool2Cls = -1;
+        string[] JokePool(int pool)
+        {
+            if (pool != 2) return Jokes[pool];
+            if (pool2 != null && pool2Cls == cls) return pool2;
+            var list = new List<string>(Jokes[2]);
+            int cores = Environment.ProcessorCount;
+            if (cores > 2) list.Insert(0, "One thread pulls. " + (cores - 1) + " others watch.");
+            if (cls >= 3) list.Add("The anvil is x87. Heavier than it needs to be.");
+            if (cls >= 4) list.Add("Mega graphics card: sold separately, of course.");
+            if (cls >= 5) list.Add("The safe is locked. Proprietary, naturally.");
+            pool2 = list.ToArray(); pool2Cls = cls;
+            return pool2;
+        }
         void DrawJoke(Graphics g, float w, int pool, float reserve, float y)
         {
-            double slot = clock.Elapsed.TotalSeconds / 7.0; int i = (int)slot % Jokes[pool].Length; double f = slot - Math.Floor(slot);
+            if (pool < 0) return;                                                // (nothing fits the moment, e.g. while the physics is still being measured)
+            string[] jokes = JokePool(pool);
+            double slot = clock.Elapsed.TotalSeconds / 7.0; int i = (int)slot % jokes.Length; double f = slot - Math.Floor(slot);
             double fade = Math.Min(Smooth(f / 0.08), 1 - Smooth((f - 0.92) / 0.08));
-            string text = Jokes[pool][i]; var sz = g.MeasureString(text, cap);
+            string text = jokes[i]; var sz = g.MeasureString(text, cap);
             if (sz.Width > w - reserve) return;                                  // never collide with the title / commentary
             using (var jb = new SolidBrush(Color.FromArgb((int)(190 * fade), Theme.Text))) g.DrawString(text, cap, jb, w - sz.Width - 10, y);
         }
@@ -1098,14 +1141,16 @@ namespace UnhobbleX
             using (var p = new Pen(Color.FromArgb(150, 220, 120, 110), 1f)) g.DrawLine(p, tx, y - 2, tx, y + 6);
         }
 
+        // t = the physics strain (Strain()): how hard the haul is, not how fast the game runs
         string Caption(double t)
         {
-            if (!HasPhysics) return Load < 0 ? "Physics-stage load not measured yet." : "No measured physics-stage load.";
-            if (sAnch > 0.25) return "Other work dominates; this meter measures hooked physics stages.";
-            string how = t < 0.12 ? "easy" : t < 0.5 ? "steady" : t < 0.8 ? "straining" : "barely moving";
-            int n = Math.Max(1, Threads);
-            if (n == 1) return "One thread hauling " + CargoName[cls] + ": " + how + ".";
-            return n + " threads hauling " + CargoName[cls] + (Speedup > 1.05 ? "  (×" + Speedup.ToString("0.0") + ")" : "") + ": " + how + ".";
+            if (!HasPhysics) return Load < 0 ? "Measuring physics load..." : sAnch > LogicShown ? "No physics right now. The game itself is the slow part." : "No physics to haul right now.";
+            if (sAnch > LogicShown) return "Physics is fine. The game itself is the slow part.";
+            string how = t < 0.2 ? "easy" : t < 0.5 ? "steady" : t < 0.8 ? "straining" : "at its limit";      // (easy: under 12% of the frame)
+            int n = Math.Max(1, Threads), wk = Math.Max(1, Math.Min(n, Workers));
+            if (n == 1) return "One thread hauls " + CargoName[cls] + ": " + how + ".";
+            if (Speedup < 1.3) return n + " threads on " + CargoName[cls] + ": too small to split.";      // the overlay's cut-off too
+            return (wk < n ? wk + " of " + n : n.ToString()) + " threads share " + CargoName[cls] + ": " + how + ".";
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1115,19 +1160,22 @@ namespace UnhobbleX
             float w = Width / k, h = Height / k; if (w < 10 || h < 10) return;
             using (var bg = new LinearGradientBrush(new RectangleF(0, 0, w, h + 1), Theme.Bg, Color.FromArgb(32, 36, 44), 90f)) g.FillRectangle(bg, 0, 0, w, h);
             var gm = Gm(w, h); float gy = gm.gy, sc = gm.sc; bool tight = gm.tight;
-            if (!tight) using (var gr = new SolidBrush(Theme.Text)) g.DrawString(Dense ? "HOBBLE METER" : OnGpu && primed ? "HOBBLE METER  ·  one graphics card, all the work" : "HOBBLE METER  ·  physics load vs. threads", cap, gr, 10, 6);
-            if (!primed) { DrawJoke(g, w, 0, tight ? 220 : 240, 6); Idle(g, w, h); return; }
+            if (!tight) using (var gr = new SolidBrush(Theme.Text)) g.DrawString(Dense ? "HOBBLE METER" : OnGpu ? "HOBBLE METER  ·  one graphics card, all the work" : "HOBBLE METER  ·  physics load vs. threads", cap, gr, 10, 6);
+            if (!primed) { if (!gm.tiny) DrawJoke(g, w, OnGpu ? 5 : 0, tight ? 220 : 240, 6); Idle(g, w, h); return; }
             if (OnGpu) { PaintGpu(g, w, h, gm); return; }
-            double t = sT, s = 1.25 - 1.1 * t;
-            Color col = Tint(t);
+            // two separate readings: the pace (stride, speed, ground) is the frame rate, the strain (lean, colour, sweat) is the physics share of the frame
+            double t = Strain(), s = 1.25 - 1.1 * sT;
+            Color idleCol = Color.FromArgb(150, 170, 205), col = !HasPhysics && Load < 0 ? idleCol : Tint(t);     // (still measuring: no colour says how hard it is yet)
             double stride = Math.Min(1.2, 0.35 + 0.65 * s), lean = 0.12 + 0.50 * t;
 
-            // commentary + joke
+            // commentary + joke (the game-logic line takes the frame rate's colour: it is about the game's speed, not the physics)
             string cmt = Caption(t);
-            using (var cb = new SolidBrush(col)) using (var cf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+            Color cmtCol = sAnch > LogicShown ? Tint(sT) : col;
+            if (gm.tiny) TinyCaption(g, cmt, cmtCol, gm);
+            else using (var cb = new SolidBrush(cmtCol)) using (var cf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
                 g.DrawString(cmt, head, cb, new RectangleF(10, tight ? 4 : 21, w - 20, 18), cf);
-            int pool = sAnch > 0.25 ? 4 : (On && Threads > 1 ? 3 : (!HasPhysics || t < 0.2 ? 1 : 2));
-            DrawJoke(g, w, pool, tight ? 10 + g.MeasureString(cmt, head).Width + 24 : 240, 6);
+            int pool = !HasPhysics && Load < 0 ? -1 : sAnch > LogicShown ? 4 : (On && Threads > 1 ? 3 : (!HasPhysics || t < 0.2 ? 1 : 2));
+            if (!gm.tiny) DrawJoke(g, w, pool, tight ? 10 + g.MeasureString(cmt, head).Width + 24 : 240, 6);
 
             Ground(g, w, h, gy, sc, scroll);   // marks stream past faster the faster they run
             if (HasPhysics && !tight) FrameBar(g, w, 39);
@@ -1145,8 +1193,11 @@ namespace UnhobbleX
             // cargo, rope, team
             float cargoRight = rearX - 23 * sc, cargoLeft = cargoRight - TrailerW * sc;
             Cargo(g, cls, cargoLeft, gy, sc, 1, roll, 0f, sAnch);
+            // the front pullers are the threads that took part in the recent steps (workF of them); the others walk along upright, holding the rope without pulling
+            var pull = new double[n];
+            for (int i = 0; i < n; i++) pull[i] = Math.Max(0, Math.Min(1, workF - (n - 1 - i)));
             var pts = new List<PointF>(); pts.Add(new PointF(cargoRight, gy - 9 * sc));
-            for (int i = 0; i < n; i++) pts.Add(Hand(rearX + i * gm.gap, gy, sc, phase + i * 0.7, stride, lean));
+            for (int i = 0; i < n; i++) pts.Add(Hand(rearX + i * gm.gap, gy, sc, phase + i * 0.7, stride, Lerp(0.04f, (float)lean, pull[i])));
             using (var rp = new Pen(Color.FromArgb(185, 185, 190), 1.8f)) g.DrawLines(rp, pts.ToArray());
             int shown = (int)Math.Ceiling(teamF);
             for (int i = 0; i < n; i++)
@@ -1155,7 +1206,7 @@ namespace UnhobbleX
                 if (i >= shown && i != n - 1) continue;
                 float px = rearX + i * gm.gap;
                 using (var sh = new SolidBrush(Color.FromArgb((int)(70 * alpha), 0, 0, 0))) g.FillEllipse(sh, px - 15 * sc, gy - 2.5f, 30 * sc, 6);
-                Puller(g, px, gy, sc, col, phase + i * 0.7, stride, lean, alpha);
+                Puller(g, px, gy, sc, Mix(idleCol, col, pull[i]), phase + i * 0.7, stride, Lerp(0.04f, (float)lean, pull[i]), alpha * (0.7 + 0.3 * pull[i]));
             }
             if (t > 0.3)                                                          // the leader sweats when the load is heavy
             {
@@ -1265,10 +1316,11 @@ namespace UnhobbleX
             using (var p = new Pen(Color.FromArgb(150, 220, 120, 110), 1f)) g.DrawLine(p, tx, y - 2, tx, y + 6);
         }
 
-        string GpuCaption(double t)
+        // the long caption, or a short one when the panel is too narrow for it (the "how" must never be cut off)
+        string GpuCaption(double t, bool shortForm)
         {
             string how = t < 0.12 ? "with room to spare" : t < 0.5 ? "steady" : t < 0.8 ? "near its limit" : "at its limit";
-            return "The graphics card hauls rendering, shading and PhysX: " + how + ".";
+            return (shortForm ? "The graphics card hauls it all: " : "The graphics card hauls rendering, shading and PhysX: ") + how + ".";
         }
 
         void PaintGpu(Graphics g, float w, float h, Geom gm)
@@ -1277,9 +1329,12 @@ namespace UnhobbleX
             double t = sT, s = 1.25 - 1.1 * t;
             Color col = Tint(t);
             double stride = Math.Min(1.2, 0.35 + 0.65 * s), lean = 0.12 + 0.50 * t;
-            string cmt = GpuCaption(t);
-            using (var cb = new SolidBrush(col)) using (var cf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+            string cmt = GpuCaption(t, false);
+            if (gm.tiny || g.MeasureString(cmt, head).Width > w - 20) cmt = GpuCaption(t, true);
+            if (gm.tiny) TinyCaption(g, cmt, col, gm);
+            else using (var cb = new SolidBrush(col)) using (var cf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
                 g.DrawString(cmt, head, cb, new RectangleF(10, tight ? 4 : 21, w - 20, 18), cf);
+            if (!gm.tiny)
             {
                 double slot = clock.Elapsed.TotalSeconds / 7.0; int i = (int)slot % GpuJokes.Length; double f = slot - Math.Floor(slot);
                 double fade = Math.Min(Smooth(f / 0.08), 1 - Smooth((f - 0.92) / 0.08));
@@ -1297,7 +1352,7 @@ namespace UnhobbleX
                     for (int i = 0; i < 3; i++) { float len = 14 + 20 * (float)(s - 0.9) * 3, sy = gy - 14 * sc - i * 13 * sc, sx = lx - 16 * sc - (float)((scroll * 2 + i * 9) % 14); g.DrawLine(sp, sx - len, sy, sx, sy); }
             }
             float cargoRight = lx - 23 * sc, cargoLeft = cargoRight - TrailerW * sc;
-            if (cargoLeft > 70 * sc) Bench(g, 12, gy, sc, Math.Max(2, Math.Min(4, (int)((cargoLeft - 30 * sc) / (11 * sc)))));
+            if (cargoLeft > gm.x0 + 70 * sc) Bench(g, gm.x0 + 12, gy, sc, Math.Max(2, Math.Min(4, (int)((cargoLeft - gm.x0 - 30 * sc) / (11 * sc)))));
             GpuCargo(g, cargoLeft, gy, sc, roll, t);
             using (var sh = new SolidBrush(Color.FromArgb(70, 0, 0, 0))) g.FillEllipse(sh, lx - 15 * sc, gy - 2.5f, 30 * sc, 6);
             PointF hand; GpuHauler(g, lx, gy, sc, phase, stride, lean, roll, (t - 0.45) / 0.4, out hand);
@@ -1499,7 +1554,7 @@ namespace UnhobbleX
         {
             demo = demoMode; demoOff = demoOffState; KeyPreview = true;
             if (demoOffState) demoPhys = PhysMode.Off;
-            Text = "UnhobbleX · CPU PhysX"; Font = new Font("Segoe UI", 9f); AutoScaleMode = AutoScaleMode.None;
+            Text = "UnhobbleX"; Font = new Font("Segoe UI", 9f); AutoScaleMode = AutoScaleMode.None;
             using (var iconStream = typeof(MainForm).Assembly.GetManifestResourceStream("UnhobbleX.Icon"))
             {
                 if (iconStream != null)
@@ -1627,8 +1682,7 @@ namespace UnhobbleX
             var live = Add(new Label { Text = "PHYSICS / fluid collision", Font = new Font("Segoe UI", 10f, FontStyle.Bold) }, LX, 0, LW, 24); live.Name = "liveHead";
             lblLast = Add(new Label(), LX, 0, LW, 18); lblTimes = Add(new Label(), LX, 0, LW, 18); lblAvg = Add(new Label(), LX, 0, LW, 34); lblEff = Add(new Label(), LX, 0, LW, 18);
             lblCalls = Add(new Label(), LX, 0, LW, 34); lblFluids = Add(new Label(), LX, 0, LW, 34);
-            lblGpuNote = Add(new Label { ForeColor = Color.DimGray, Visible = false, Text = "NVIDIA GPU PhysX is running (NVIDIA Control Panel setting): UnhobbleX has no effect and only shows and records performance. " +
-                "To use UnhobbleX and its thread and physics settings, set the PhysX processor to CPU in NVIDIA Control Panel, then restart the game." }, LX, 0, LW, 50);
+            lblGpuNote = Add(new Label { ForeColor = Color.DimGray, Visible = false, Text = GpuNotice.PopupTitle + ". " + GpuNotice.Monitor }, LX, 0, LW, 50);
             chkTop = Add(new CheckBox { Text = "Keep on top", AutoSize = true }, LX, 0, 130, 20);
             chkTop.CheckedChanged += delegate { TopMost = chkTop.Checked; };
             chkBeep = Add(new CheckBox { Text = "Mode sounds", AutoSize = true, Checked = true }, LX, 0, 240, 20);
@@ -1802,6 +1856,10 @@ namespace UnhobbleX
             numBudgetFixed.ValueChanged += delegate { BenchmarksView.FixedBudget = (int)numBudgetFixed.Value; if (!populating) Write(Off.BudgetFixed, (int)numBudgetFixed.Value); if (modeView != null) UpdateMode(); };
             tips.SetToolTip(btnBudget, "How much physics effort UnhobbleX+ and UnhobbleX Max spend. UnhobbleX (Exact) and Original PhysX are not affected.");
             tips.SetToolTip(cmbBudget, "Adaptive lowers the effort while the frame rate stays under the target and raises it again with headroom.\nFixed keeps one level: use it to compare PCs.");
+            tips.SetToolTip(numBudgetFps, "Adaptive aims for this frame rate: below it the physics effort drops, and with headroom above it the effort rises again. Used only in Adaptive.");
+            tips.SetToolTip(numBudgetFixed, "Fixed runs the cloth solver at this share of the game's own effort on every PC (100% = the game's). Used only in Fixed; Borderlands 2 goo uses standard detail instead.");
+            tips.SetToolTip(lblBudgetFps, tips.GetToolTip(numBudgetFps));
+            tips.SetToolTip(lblBudgetFixed, tips.GetToolTip(numBudgetFixed));
         }
         bool ClothBudgetGame() { int g = blk != null ? blk.I(Off.Game) : demo ? demoGame : 0; return !GpuView && (g == GameId.Arkham || g == GameId.ArkhamCity || g == GameId.Mafia2); }
         bool BudgetBench() { return blk != null && blk.I(Off.BudgetSchema) == 1 && blk.I(Off.BudgetBench) != 0; }
@@ -2148,7 +2206,7 @@ namespace UnhobbleX
                         var b = Block.TryOpen(p.Id, p.ProcessName + ".exe");
                         if (b != null)
                         {
-                            blk = b; ApplyCurrentSetup();
+                            blk = b; sceneSession = SceneRunActive || SceneRunMarked(b); ApplyCurrentSetup();
                             UpdateMode(); UpdateThreadLabel(); UpdateOverlayUi();
                             frames.Clear(); haveLast = false;
                             UpdateRefreshRate();
@@ -2159,7 +2217,7 @@ namespace UnhobbleX
         }
         static decimal Clamp(int v, NumericUpDown n) { return Math.Max(n.Minimum, Math.Min(n.Maximum, v)); }
 
-        void Disconnect() { FlushSettings(); if (blk != null) blk.Dispose(); blk = null; { bool was = populating; populating = true; trkThreads.Value = Math.Max(2, Math.Min(trkThreads.Maximum, waitingThreads)); populating = was; } frames.Clear(); rate.Clear(); haveLast = false; UpdateMode(); UpdateRefreshRate(); }
+        void Disconnect() { FlushSettings(); if (blk != null) blk.Dispose(); blk = null; sceneSession = false; { bool was = populating; populating = true; trkThreads.Value = Math.Max(2, Math.Min(trkThreads.Maximum, waitingThreads)); populating = was; } frames.Clear(); rate.Clear(); haveLast = false; UpdateMode(); UpdateRefreshRate(); }
 
         void Write(int o, int v) {
             if (blk != null) blk.Set(o, v);
@@ -2188,8 +2246,7 @@ namespace UnhobbleX
             {
                 gpuCheckedTick = now == 0 ? 1 : now;
                 gpuSetting = Installer.HasNvidiaGpu() ? Installer.PhysXOnGpu() : null;
-                gpuName = gpuSetting == true ? Installer.PhysXGpuName() : null;
-                if (Installer.LacksGpuPhysX(gpuName)) gpuSetting = false;          // RTX 50 series: no 32-bit CUDA, these games fall back to the CPU
+                gpuName = gpuSetting == true ? Installer.PhysXGpuName() : null;      // (RTX 50 series: the connected game's own processor, from the loader, says whether NVIDIA's list covers it)
             }
         }
 
@@ -2250,9 +2307,9 @@ namespace UnhobbleX
             tips.SetToolTip(grpAdv, "Adjust how physics work is split between threads. Changes apply immediately. The controls used depend on the game and physics stage.");
             tips.SetToolTip(leftContent.Controls["liveHead"], "Timing and task counts from the collision and cloth stages handled by UnhobbleX.");
             tips.SetToolTip(lblLast, "The latest parallel step: packets or cloths, particles, tasks and helper threads. Tasks are pieces of work shared between the threads.");
-            tips.SetToolTip(lblTimes, "Work adds up the time spent on all tasks. Wall time is how long the step took to finish. Dividing work by wall time gives the estimated speed-up.");
+            tips.SetToolTip(lblTimes, "Work adds up the time spent on all tasks. Wall time is how long the step took to finish.");
             tips.SetToolTip(lblAvg, "Average and slowest recent physics steps, grouped by threading on or off. Compare results from the same scene.");
-            tips.SetToolTip(lblEff, "Speed-up is summed task time divided by elapsed step time. Efficiency is that speed-up divided by the thread count. A long busiest-thread time can point to uneven work sharing.");
+            tips.SetToolTip(lblEff, "Efficiency is summed task time divided by elapsed step time and the thread count. A long busiest-thread time can point to uneven work sharing.");
             tips.SetToolTip(lblCalls, "How many steps ran in parallel, stayed on one thread because they were small, ran with threading off, or found the workers busy. Cloth counters give more detail about single-threaded steps.");
             tips.SetToolTip(lblFluids, "Fluid objects created by the game. SPH particles interact with each other; no-interaction particles move independently. Hardware counts fluids the game requested for GPU processing.");
         }
@@ -2332,7 +2389,7 @@ namespace UnhobbleX
             if (!modeView.Usable) return text;
             string shortNote = modeView.Selected == PhysMode.Off ? "Original PhysX · the game's own physics." :
                 modeView.Selected == PhysMode.Exact ? "UnhobbleX · Threaded CPU PhysX" :
-                modeView.Selected == PhysMode.Enhanced ? "UnhobbleX+ · Experimental" : modeView.Selected == PhysMode.Gpu ? "NVIDIA GPU PhysX · UnhobbleX has no effect,\nonly records performance." : "UnhobbleX Max · more effects, gameplay tools.";
+                modeView.Selected == PhysMode.Enhanced ? "UnhobbleX+ · Experimental" : modeView.Selected == PhysMode.Gpu ? "PhysX: GPU\nUnhobbleX shows and records performance." : "UnhobbleX Max · more effects, gameplay tools.";
             if (modeView.RestartPending) shortNote += "\nRestart the game to use UnhobbleX.";
             if (AdaptiveGame() && chkAdaptive.Enabled && PlusMode(modeView.Selected))
                 shortNote += chkAdaptive.Checked ? "\nAdaptive " + BudgetFps() + " FPS" : "\nMaximum particles";
@@ -2480,16 +2537,28 @@ namespace UnhobbleX
             }
             int hw = LogicalProcessors;
             lblThreads.Text = string.Format(shortText ? "{0} threads  /  {1} logical" : "{0} threads  /  {1} logical processors", trkThreads.Value, hw);
-            lblHint.Text = "Share the CPU with the game. Start with the default thread budget, then compare FPS in the same scene.";
+            lblHint.Text = "Physics worker threads. Default budget is recommended; allocating too many threads may starve the game engine.";
         }
+
+        // The connected game was started by a test scene or benchmark: one the panel runs, or any scene launcher run (its loader folder then holds
+        // unhobblex_scene_run.txt, see tools/SceneDisplay.ps1). Its mode and threads are the run's, not the player's, and the launcher puts the game's
+        // own files back when it closes, so this connection never writes the startup defaults; a save after that restore would replace them.
+        bool sceneSession;
+        internal const string SceneRunMarker = "unhobblex_scene_run.txt";
+        bool SceneRunActive { get { return (scenesView != null && scenesView.IsBusy) || (benchmarksView != null && benchmarksView.IsBusy); } }
+        static bool SceneRunMarked(Block b) { try { string dir = b.Dir(); return dir.Length > 0 && File.Exists(Path.Combine(dir, SceneRunMarker)); } catch { return false; } }
 
         void SaveGameDefaults()
         {
+            if (sceneSession) return;
             string dir = blk != null ? blk.Dir() : "";
             if (dir.Length == 0)return;
-            string txt = blk.I(Off.Enabled)!=0 ? string.Format("{0} {1}", trkThreads.Value, chkLog.Checked ? 1 : 0) : "0";
-            string path=Path.Combine(dir,"physx_par.txt");
-            if(!File.Exists(path) || File.ReadAllText(path)!=txt)File.WriteAllText(path,txt);
+            // With GPU PhysX the loader switches the CPU hooks off by itself. That is not the player's choice, so the file keeps its on/off state.
+            if (!Processor.OnGpu(blk.I(Off.PhysXProcessor))) {
+                string txt = blk.I(Off.Enabled)!=0 ? string.Format("{0} {1}", trkThreads.Value, chkLog.Checked ? 1 : 0) : "0";
+                string path=Path.Combine(dir,"physx_par.txt");
+                if(!File.Exists(path) || File.ReadAllText(path)!=txt)File.WriteAllText(path,txt);
+            }
             if (ovlView.Usable) {
                 string where=ovlPosView.Usable?OvlPos.FileWords(pickOverlay.X,pickOverlay.Y):null;
                 string error=OverlayConfig.Save(dir,waitingOverlay,where);
@@ -2592,7 +2661,7 @@ namespace UnhobbleX
             UpdateMode();
             int processor = b.I(Off.PhysXProcessor);
             if (Processor.IsKnown(processor))
-                lblStatus.Text += Processor.OnGpu(processor) ? (shortText ? " · GPU PhysX" : "  ·  PhysX on the GPU" + (gpuName != null ? " (" + gpuName + ")" : "")) : (shortText ? " · CPU PhysX" : "  ·  PhysX on the CPU");
+                lblStatus.Text += Processor.OnGpu(processor) ? (shortText ? " · PhysX: GPU" : "  ·  " + GpuNotice.ChipText(gpuName)) : (shortText ? " · CPU PhysX" : "  ·  PhysX on the CPU");
             int threads = Math.Max(2, Math.Min(trkThreads.Maximum, b.I(Off.Threads)));
             if (threads != trkThreads.Value) { populating = true; trkThreads.Value = threads; populating = false; }      // show what the game runs; only the slider itself changes the saved count
             compactInfo.Text = GpuView ? "PhysX on the graphics card  ·  CPU threads off" : string.Format("{0} threads  ·  PhysX {1:0.00} ms / step", threads, b.F(Off.LastWall));
@@ -2603,8 +2672,8 @@ namespace UnhobbleX
             {
                 lblLast.Text = string.Format("Last parallel step: {0} {4}, {1} particles → {2} tasks, {3} helper threads", b.I(Off.LastPackets), b.I(Off.LastParticles), b.I(Off.LastTasks), b.I(Off.LastWoken), b.I(Off.LastKind) == 1 ? "cloths" : "packets");
                 float work = b.F(Off.LastWork), wall = b.F(Off.LastWall);
-                lblTimes.Text = string.Format("That step: {0:0.00} ms of work finished in {1:0.00} ms  (×{2:0.0})", work, wall, wall > 0 ? work / wall : 0);
-                lblEff.Text = string.Format("Average speed-up ×{0:0.0}, thread efficiency {1:0}%   (busiest thread: {2:0.00} ms)", b.F(Off.AvgSpeedup), b.F(Off.AvgEff), b.F(Off.LastMaxThr));
+                lblTimes.Text = string.Format("That step: {0:0.00} ms of work finished in {1:0.00} ms", work, wall);
+                lblEff.Text = string.Format("Thread efficiency {0:0}%   (busiest thread: {1:0.00} ms)", b.F(Off.AvgEff), b.F(Off.LastMaxThr));
                 lblCalls.Text = string.Format("Steps: {0} parallel, {1} light (serial), {2} with hook off, {3} serial because the pool was busy", (uint)b.I(Off.CallsPar), (uint)b.I(Off.CallsSmall), (uint)b.I(Off.CallsOff), (uint)b.I(Off.CallsBusy)) + (b.I(Off.Game) == 3 ? string.Format("\nLight steps: {0} single cloth, {1} below threshold, {4} not scaling, {2} unsupported  ·  {3} parallel steps shared the workers", (uint)b.I(Off.ClothSingle), (uint)b.I(Off.ClothBelow), (uint)b.I(Off.ClothUnsup), (uint)b.I(Off.ClothShared), (uint)b.I(Off.ClothNoScale)) : "");
                 lblFluids.Text = b.I(Off.Game) == 2
                     ? string.Format("Fluids created by the game: {0} no-interaction, {1} SPH, {2} other ({3} flagged hardware)", b.I(Off.FluidsNopi), b.I(Off.FluidsSph), b.I(Off.FluidsOther), b.I(Off.FluidsHw))
@@ -2668,8 +2737,10 @@ namespace UnhobbleX
             hobble.Fps=fpsPanel.S.Any?fpsPanel.S.Now:double.NaN;
             double frameMs=fpsPanel.S.FrameMs;
             bool known=dFr>0 && dp>=0 && ds>=0 && dOff>=0 && (dp==0 || par>0) && (ds==0 || small>0) && (dOff==0 || off>0) && !double.IsNaN(work) && !double.IsInfinity(work);
-            if(frameMs<=0 || !known || work<=0) { hobble.HasPhysics=false; hobble.Load=known && frameMs>0?0:-1; hobble.Share=0; hobble.Speedup=1; return; }
+            if(frameMs<=0 || !known || work<=0) { hobble.Workers=1; hobble.HasPhysics=false; hobble.Load=known && frameMs>0?0:-1; hobble.Share=0; hobble.Speedup=1; return; }
             hobble.HasPhysics=true; hobble.Load=work; hobble.Share=Math.Min(0.95,wall/frameMs); hobble.Speedup=work/Math.Max(wall,1e-6);
+            // the threads that really pulled: the helpers woken for the last parallel step plus the game's own thread, when the parallel steps are most of the physics time
+            hobble.Workers=hobble.On && dp*par>=serial && dp>0 ? Math.Max(1,Math.Min(hobble.Threads,b.I(Off.LastWoken)+1)) : 1;
         }
 
         void UpdateFps(long nowMs, string note)
@@ -2722,9 +2793,9 @@ namespace UnhobbleX
             compactInfo.Text = GpuView ? "PhysX on the graphics card  ·  CPU threads off" : "8 threads  ·  PhysX 3.51 ms / step";
             lblFpsSrc.Text = "counted via Direct3D 9";
             lblLast.Text = "Last parallel step: 185 packets, 4729 particles → 201 tasks, 7 helper threads";
-            lblTimes.Text = "That step: 23.16 ms of work finished in 3.51 ms  (×6.6)";
+            lblTimes.Text = "That step: 23.16 ms of work finished in 3.51 ms";
             lblAvg.Text = "Last 400 steps:\n  hook ON: avg 0.78, worst 3.5 ms    |    hook OFF: avg 5.21, worst 23.2 ms";
-            lblEff.Text = "Average speed-up ×5.9, thread efficiency 74%   (busiest thread: 3.40 ms)";
+            lblEff.Text = "Thread efficiency 74%   (busiest thread: 3.40 ms)";
             lblCalls.Text = "Steps: 10694 parallel, 167 light (serial), 0 with hook off, 0 serial because the pool was busy";
             lblFluids.Text = "Fluids created by the game: 11 no-interaction, 0 SPH, 0 other (0 flagged hardware)";
             int n = 400; var ms2 = new float[n]; var fl = new int[n];
@@ -2733,10 +2804,10 @@ namespace UnhobbleX
             UpdateFps(demoNow, demoFps == 0 ? "Waiting for frames ... the counter starts about 8 s after the game's PhysX started and needs the game to be rendering." : "");     // (--fps 0: no frame data yet)
             if (!compact && PhysSig() != physSig) LayoutUi();
             hobble.OnGpu = modeView.OnGpu; fpsChart.Gpu = modeView.OnGpu; hobble.On = HookOn; hobble.Fps = demoFps == 0 ? double.NaN : (demoFps > 0 ? demoFps : 60); hobble.HasPhysics = demoLoad >= 0 && !hobble.OnGpu;
-            hobble.Threads = HookOn ? 8 : 1; hobble.Load = Math.Max(0, demoLoad); hobble.Speedup = HookOn ? 5.9 : 1;
+            hobble.Threads = HookOn ? 8 : 1; hobble.Workers = HookOn ? demoWorkers : 1; hobble.Load = Math.Max(0, demoLoad); hobble.Speedup = HookOn ? 5.9 : 1;
             hobble.Share = demoShare >= 0 ? demoShare : (HookOn ? 0.1 : 0.4) * demoLoad / 7.0;
         }
-        uint demoNow; public double demoFps = -1, demoLoad = 7, demoShare = -1;
+        uint demoNow; public double demoFps = -1, demoLoad = 7, demoShare = -1; public int demoWorkers = 8;
     }
 
     static class Program
@@ -2795,6 +2866,7 @@ namespace UnhobbleX
             }
             int fi = Array.IndexOf(args, "--fps"); if (fi >= 0 && fi + 1 < args.Length) f.demoFps = double.Parse(args[fi + 1], System.Globalization.CultureInfo.InvariantCulture);
             int li = Array.IndexOf(args, "--load"); if (li >= 0 && li + 1 < args.Length) f.demoLoad = double.Parse(args[li + 1], System.Globalization.CultureInfo.InvariantCulture);      // PhysX ms per frame; -1 = idle
+            int wki = Array.IndexOf(args, "--workers"); if (wki >= 0 && wki + 1 < args.Length) f.demoWorkers = int.Parse(args[wki + 1], System.Globalization.CultureInfo.InvariantCulture);   // threads that pulled (of 8)
             int hi = Array.IndexOf(args, "--share"); if (hi >= 0 && hi + 1 < args.Length) f.demoShare = double.Parse(args[hi + 1], System.Globalization.CultureInfo.InvariantCulture);   // share of the frame
             int oi = Array.IndexOf(args, "--ovl"); if (oi >= 0 && oi + 1 < args.Length) f.demoOverlayMode = args[oi + 1] == "full" ? 2 : args[oi + 1] == "on" ? 1 : 0;                                     // overlay switch in the demo
             int osi = Array.IndexOf(args, "--ovl-status"); if (osi >= 0 && osi + 1 < args.Length) { int code = int.Parse(args[osi + 1]); f.demoOverlayStatus = code == 9 ? 0 : (OvlStatus.Supported | code); }   // what the "loader" reports; 9 = a loader without the overlay

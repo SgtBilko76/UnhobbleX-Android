@@ -82,6 +82,7 @@ loader/par_ctl.h
 loader/par_fps.c
 loader/par_load.h
 loader/par_me_effects.cpp
+loader/par_metro_take.c
 loader/par_overlay.c
 loader/par_overlay.h
 loader/par_overlay_dxgi.c
@@ -120,6 +121,8 @@ tools/UnhobbleX/Games.cs
 tools/UnhobbleX/LaunchGuard.cs
 tools/UnhobbleX/Modes.cs
 tools/UnhobbleX/Overlay.cs
+tools/UnhobbleX/RunExplanation.cs
+tools/UnhobbleX/Mafia2Profile.cs
 tools/UnhobbleX/OverlayPicker.cs
 tools/UnhobbleX/UnhobbleX.cs
 tools/UnhobbleX/Scenes.cs
@@ -133,6 +136,9 @@ tools/me_quick_launch.ps1
 tools/release.py
 tools/vsenv.bat
 scripts/takes/bl2_fridge.json
+scripts/takes/mafia2_distillery.json
+scripts/takes/mafia2_distillery_targets.json
+scripts/takes/metroll_revolution_wall.json
 tools/UnhobbleX/MiniGame.cs
 # Mini-game (on the Jolt physics engine): the game and the build files it uses.
 playground/independent/CMakeLists.txt

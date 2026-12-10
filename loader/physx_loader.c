@@ -144,6 +144,7 @@ static HMODULE load_with_common(const char* base, const char* path)
 // found through LOAD_WITH_ALTERED_SEARCH_PATH.
 static unsigned processor_request(void);
 static int runtime_first(void);
+static HMODULE load_updated_core(unsigned ver);
 static HMODULE load_runtime(const char* name, unsigned ver, int quiet)
 {
     char path[MAX_PATH * 2];
@@ -168,6 +169,7 @@ static HMODULE load_module_as(const char* local, const char* name, unsigned ver)
     if (runtime_first()) {                       // GPU PhysX: NVIDIA's current runtime build (see runtime_first), else the usual order below
         HMODULE m = load_runtime(name, ver, 1);
         if (m) return m;
+        if (!_stricmp(name, "PhysXCore.dll")) { m = load_updated_core(ver); if (m) return m; }   // 2.8.4: no \v folder, the core NVIDIA's own loaders find (below)
     }
     snprintf(path, sizeof(path), "%s%s", g_dir, local ? local : "");
     if (local && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
@@ -201,6 +203,7 @@ void par_install(HMODULE core, const char* dir);
 void par_report(void);
 void par_bg_start(const char* dir);
 void par_bl2_ue3_start(const char* dir);
+void par_metro_take_start(const char* dir);
 
 static HMODULE get_core(unsigned ver)
 {
@@ -286,6 +289,104 @@ static int sdk_hw_version(void* sdk)
     return hw;
 }
 
+// What the SDK the game just got runs on: ParCtl.physx_processor for the panel, and the CPU hooks off on the GPU (GPU PhysX is the reference: NVIDIA's path, nothing of ours).
+static void publish_processor(void* sdk, unsigned request)
+{
+    int hw = sdk_hw_version(sdk);
+    logf_("  PhysX processor: %s (getHWVersion %d)", hw > 0 ? "GPU" : hw == 0 ? "CPU" : "unknown", hw);
+    if (hw >= 0) g_ctl->physx_processor = PC_PROC_KNOWN | request << 4 | (hw > 0 ? PC_PROC_GPU : PC_PROC_CPU);
+    if (hw > 0 && g_ctl->enabled) { g_ctl->enabled = 0; logf_("  GPU PhysX: the CPU hooks start off"); }
+}
+
+// ------------------------------------------------------------------------------------------------ GPU PhysX: the core NVIDIA's own loaders find
+// NVIDIA's installed runtime keeps the 2.8.4 cores (Arkham City, Borderlands 2) in Engine\<id>\PhysXCore.dll, not in a \v2.8.4\ folder.  The loaders the games shipped reach them through
+// PhysXUpdateLoader's table (HKLM Software\NVIDIA Corporation\PhysXUpdateLoader\DllTable\<GUID>\dll_path) by a GUID the game carries: Arkham City's original loader holds its GUID,
+// Borderlands 2's executable holds its own (the two stock builds then run NVIDIA's 2.8.4.11 and 2.8.4.9 cores).  Without that this loader falls back to the 2012-14 core in the game
+// folder, and with the hardware fluids these games ask for on a current card it crashes (Arkham City) or stalls (Borderlands 2), which the stock loaders do not.  So on GPU, when the runtime
+// has no \v<version>\ folder, the GUIDs in the game's executable, then in the original loader kept beside this DLL (PhysXLoader.dll.orig*: NVIDIA's, never our own build), are looked up in
+// that table, and the first that names an installed PhysXCore.dll is loaded.  The CPU hooks do not know such a core and stay out, as for every GPU core.
+
+static int guid_at(const unsigned char* p)                // an 8-4-4-4-12 GUID written as text
+{
+    for (int i = 0; i < 36; ++i) {
+        unsigned char c = p[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) { if (c != '-') return 0; }
+        else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return 0;
+    }
+    return 1;
+}
+
+static int updated_core_path(const unsigned char* guid, char* out, DWORD cap)     // the table's dll_path for a GUID (32-bit registry view, as the loaders read it)
+{
+    char key[160]; HKEY k; DWORD type = 0, sz = cap; int ok = 0;
+    snprintf(key, sizeof(key), "SOFTWARE\\NVIDIA Corporation\\PhysXUpdateLoader\\DllTable\\%.36s", (const char*)guid);
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, key, 0, KEY_READ | KEY_WOW64_32KEY, &k) != ERROR_SUCCESS) return 0;
+    if (RegQueryValueExA(k, "dll_path", NULL, &type, (BYTE*)out, &sz) == ERROR_SUCCESS && type == REG_SZ && sz > 1 && sz < cap) ok = 1;
+    RegCloseKey(k);
+    return ok;
+}
+
+static HMODULE load_core_of_guid(const unsigned char* guid, const char* source)
+{
+    char path[MAX_PATH * 2];
+    if (!updated_core_path(guid, path, sizeof(path))) return NULL;
+    const char* name = strrchr(path, '\\');
+    if (!name || _stricmp(name + 1, "PhysXCore.dll") || GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) return NULL;
+    HMODULE m = LoadLibraryA(path);
+    DWORD err = GetLastError();
+    if (!m && err == ERROR_MOD_NOT_FOUND) {                   // its cudart DLL lives in PhysX\Common (as load_with_common): two folders up from the core is the runtime's base
+        char base[MAX_PATH * 2]; snprintf(base, sizeof(base), "%s", path);
+        for (int up = 0; up < 2; ++up) { char* cut = strrchr(base, '\\'); if (cut) *cut = 0; }
+        m = load_with_common(base, path);
+    }
+    logf_("load %s (NVIDIA's core for the GUID %.36s in %s) -> %p (err %lu)", path, (const char*)guid, source, (void*)m, err);
+    return m;
+}
+
+// Every GUID in a file (read in pieces: the executables are tens of MB, and a 32-bit game's address space is not to be spent on a copy); the first that loads a core wins.
+static HMODULE load_core_by_guids_in(const char* file, const char* source, unsigned long long max_size, int* is_ours)
+{
+    FILE* f = fopen(file, "rb"); if (!f) return NULL;
+    _fseeki64(f, 0, SEEK_END); long long size = _ftelli64(f); _fseeki64(f, 0, SEEK_SET);
+    if (size <= 0 || (max_size && (unsigned long long)size > max_size)) { fclose(f); return NULL; }
+    enum { CHUNK = 1 << 20, OVERLAP = 36 };
+    unsigned char* buf = (unsigned char*)malloc(CHUNK + OVERLAP);
+    if (!buf) { fclose(f); return NULL; }
+    HMODULE found = NULL; size_t keep = 0;
+    for (;;) {
+        size_t got = fread(buf + keep, 1, CHUNK, f), n = keep + got;
+        if (is_ours) for (size_t i = 0; i + 19 <= n; ++i) if (buf[i] == 'p' && !memcmp(buf + i, "physx_loader attach", 19)) { *is_ours = 1; break; }
+        if (is_ours && *is_ours) break;
+        for (size_t i = 0; i + 36 <= n && !found; ++i) if (buf[i + 8] == '-' && guid_at(buf + i)) found = load_core_of_guid(buf + i, source);
+        if (found || got < CHUNK) break;
+        keep = n >= OVERLAP ? OVERLAP : n; memmove(buf, buf + n - keep, keep);
+    }
+    free(buf); fclose(f);
+    return found;
+}
+
+static HMODULE load_updated_core(unsigned ver)
+{
+    if (ver < 0x02080400) return NULL;                        // older SDKs have their \v<version>\ folders: the paths already verified
+    char path[MAX_PATH * 2];
+    if (GetModuleFileNameA(NULL, path, sizeof(path))) { HMODULE m = load_core_by_guids_in(path, "the game's executable", 0, NULL); if (m) return m; }
+    char pattern[MAX_PATH * 2]; WIN32_FIND_DATAA fd;
+    snprintf(pattern, sizeof(pattern), "%sPhysXLoader.dll.orig*", g_dir);
+    HMODULE found = NULL;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.nFileSizeHigh) continue;
+            snprintf(path, sizeof(path), "%s%s", g_dir, fd.cFileName);
+            int ours = 0;                                     // NVIDIA's own loader only: small, and without this loader's marker text
+            found = load_core_by_guids_in(path, "the game's original loader", 262144, &ours);
+        } while (!found && FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    if (!found) logf_("GPU PhysX: SDK 0x%08x has no runtime folder and no GUID of an installed core was found - the game's own core is used", ver);
+    return found;
+}
+
 // ------------------------------------------------------------------------------------------------ exports
 typedef void* (__cdecl *CreateFn)(unsigned, void*, void*, const void*, unsigned*);
 typedef int   (__cdecl *ReleaseFn)(void*);
@@ -323,13 +424,7 @@ __declspec(dllexport) void* __cdecl NxCreatePhysicsSDK(unsigned ver, void* alloc
     g_sdk = sdk;
     if (err) *err = e;
     logf_("  -> sdk=%p errorCode=%u", sdk, e);
-    if (sdk) {
-        int hw = sdk_hw_version(sdk);
-        logf_("  PhysX processor: %s (getHWVersion %d)", hw > 0 ? "GPU" : hw == 0 ? "CPU" : "unknown", hw);
-        if (hw >= 0) g_ctl->physx_processor = PC_PROC_KNOWN | request << 4 | (hw > 0 ? PC_PROC_GPU : PC_PROC_CPU);
-        // GPU PhysX is the reference: NVIDIA's path with the CPU hooks off (they would only touch the work the game left on the CPU).
-        if (hw > 0 && g_ctl->enabled) { g_ctl->enabled = 0; logf_("  GPU PhysX: the CPU hooks start off"); }
-    }
+    if (sdk) publish_processor(sdk, request);
     return sdk;
 }
 
@@ -402,6 +497,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID res)
         AddVectoredExceptionHandler(1, veh);
         par_bg_start(g_dir);        // optional background mode (par_bgactive.txt): before the game can create and show its window
         par_bl2_ue3_start(g_dir);   // BL2 only, PXPAR_BL2_UE3=1: native engine access and hooks, with a self-test (par_bl2_ue3.c)
+        par_metro_take_start(g_dir); // Last Light only, par_metro_take.txt: scripted firing for a benchmark take (par_metro_take.c)
     } else if (reason == DLL_PROCESS_DETACH) {
         par_report();
         logf_("physx_loader detach (process ending)");

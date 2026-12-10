@@ -352,6 +352,10 @@ void par_overlay_tick(void)
         memset(&fu, 0, sizeof(fu));
         fu.in = g_in; popup_info(c, &fu.mode); fu.cpu = g_cores; fu.cpu_n = g_ncores; fu.step_ms = g_step_ms; fu.step_flags = g_step_fl; fu.step_n = g_nsteps;
         fu.haul = &g_haul; fu.threads = thr; fu.load_ms = g_work_pf;
+        {   // the threads that really pulled: the last parallel step's woken helpers plus the game's thread, if parallel steps are most of the recent ones (else one)
+            int par = 0, ser = 0; for (int i = g_nsteps > 60 ? g_nsteps - 60 : 0; i < g_nsteps; ++i) { if (g_step_fl[i] == OVL_STEP_PAR) ++par; else ++ser; }
+            fu.workers = !g_in.enabled ? 1 : par > 0 && par >= ser ? (int)c->last_woken + 1 : 1;
+        }
         ovl_render_full(NULL, 0, &fu, sc, &cw, &ch);
     } else {
         g_haul.primed = 0;

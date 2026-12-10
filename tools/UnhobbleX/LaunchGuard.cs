@@ -10,7 +10,9 @@ namespace UnhobbleX
 {
     static class LaunchGuard
     {
-        const string WindowTitle = "UnhobbleX · CPU PhysX";
+        const string WindowTitle = "UnhobbleX";
+        const string OldWindowTitle = "UnhobbleX · CPU PhysX";      // panels from before the title stopped naming a processor
+        static bool IsPanelTitle(string title) { return title == WindowTitle || title == OldWindowTitle; }
         delegate bool EnumWindowProc(IntPtr window, IntPtr data);
         [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowProc callback, IntPtr data);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
@@ -27,7 +29,7 @@ namespace UnhobbleX
             if (!IsWindow(panel.Handle)) return false;
             GetWindowThreadProcessId(panel.Handle,out pid);
             var text=new StringBuilder(128); GetWindowText(panel.Handle,text,text.Capacity);
-            return pid == panel.Pid && text.ToString() == WindowTitle;
+            return pid == panel.Pid && IsPanelTitle(text.ToString());
         }
         static List<PanelWindow> FindPanels()
         {
@@ -38,7 +40,7 @@ namespace UnhobbleX
                 if (pid == ownPid) return true;
                 var text = new StringBuilder(128);
                 GetWindowText(window,text,text.Capacity);
-                if (IsWindowVisible(window) && (GetWindowLong(window,-20)&0x08000000)==0 && text.ToString() == WindowTitle) windows.Add(new PanelWindow { Handle=window, Pid=pid });
+                if (IsWindowVisible(window) && (GetWindowLong(window,-20)&0x08000000)==0 && IsPanelTitle(text.ToString())) windows.Add(new PanelWindow { Handle=window, Pid=pid });
                 return true;
             },IntPtr.Zero);
             return windows;

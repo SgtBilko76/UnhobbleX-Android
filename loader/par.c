@@ -643,9 +643,11 @@ static int list_len(unsigned char* pkt)
     return k;
 }
 
+volatile LONG g_par_packets_seen;                                       // fluid packets (up to 300 particles each) of every call, in every mode (par_metro_take.c)
 static void __fastcall hook_ce60_impl(void* self, void* edx, void* a1, void* a2, void* a3, void* a4, void* a5, void** pkts, unsigned count, float dt)
 {
     ParCtl* ctl = g_ctl; ctl->heartbeat++;                             // live settings from UnhobbleX.exe
+    _InterlockedExchangeAdd(&g_par_packets_seen, (LONG)count);
     g_dbg_wait_us = g_dbg_tasks = g_dbg_woke = g_dbg_lat_us = g_dbg_log_us = 0;
     if (g_skip) return;
     _InterlockedIncrement(&g_stepid);
@@ -983,6 +985,50 @@ int par_core_file_matches(HMODULE core, unsigned bytes, unsigned expected_crc)
     }
     CloseHandle(h);
     return ok && total == bytes && ~crc == expected_crc;
+}
+
+// Identify an executable by its code alone: the CRC of the raw bytes of its ".text" and ".textnc" sections (in section-table order, as one running
+// CRC). A Steam re-download can rewrite the headers, ".rdata" and ".rsrc" of a game's exe (Mafia II: same build, different file CRC) while the code
+// stays byte for byte the same; the hooks depend on the code, so this recognises that build too. Fails closed on anything unreadable or malformed.
+int par_exe_code_matches(HMODULE exe, unsigned bytes, unsigned expected_crc)
+{
+    char path[MAX_PATH]; DWORD n = GetModuleFileNameA(exe, path, sizeof(path));
+    if (!n || n >= sizeof(path)) return 0;
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    unsigned char head[1024]; DWORD got = 0; int good = 0;
+    unsigned table[256];
+    for (unsigned i = 0; i < 256; ++i) {
+        unsigned c = i;
+        for (int k = 0; k < 8; ++k) c = (c >> 1) ^ ((c & 1) ? 0xEDB88320u : 0);
+        table[i] = c;
+    }
+    unsigned crc = 0xFFFFFFFFu; unsigned long long total = 0;
+    if (ReadFile(h, head, sizeof(head), &got, NULL) && got == sizeof(head) && head[0] == 'M' && head[1] == 'Z') {
+        unsigned pe = *(unsigned*)(head + 0x3C);
+        if (pe >= 64 && pe + 24 + 4 < sizeof(head) && !memcmp(head + pe, "PE\0\0", 4)) {
+            unsigned secs = *(unsigned short*)(head + pe + 6), opt = *(unsigned short*)(head + pe + 20), off = pe + 24 + opt;
+            if (secs && secs <= 96 && off + 40u * secs <= sizeof(head)) {
+                good = 1;
+                for (unsigned s = 0; s < secs && good; ++s) {
+                    const unsigned char* e = head + off + 40u * s;
+                    if (memcmp(e, ".text\0\0\0", 8) && memcmp(e, ".textnc\0", 8)) continue;
+                    unsigned size = *(unsigned*)(e + 16), ptr = *(unsigned*)(e + 20), left = size;
+                    if (size > 0x7FFFFFFFu || SetFilePointer(h, (LONG)ptr, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER) { good = 0; break; }
+                    unsigned char buf[4096];
+                    while (left) {
+                        DWORD want = left < sizeof(buf) ? left : (DWORD)sizeof(buf);
+                        if (!ReadFile(h, buf, want, &got, NULL) || got != want) { good = 0; break; }
+                        for (DWORD i = 0; i < got; ++i) crc = table[(crc ^ buf[i]) & 255] ^ (crc >> 8);
+                        left -= got;
+                    }
+                    total += size;
+                }
+            }
+        }
+    }
+    CloseHandle(h);
+    return good && total == bytes && ~crc == expected_crc;
 }
 
 // Install the hook into a freshly loaded supported core. `dir` = directory of the loader (for physx_par.txt).

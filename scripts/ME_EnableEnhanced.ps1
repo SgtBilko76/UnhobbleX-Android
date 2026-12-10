@@ -10,7 +10,8 @@ $backupRoot=Join-Path $gameDir 'unhobblex_me_backup'
 $targets=@((Join-Path $gameDir 'par_allow280.txt'),(Join-Path $gameDir 'par_me_effects.txt'),(Join-Path $gameDir 'par_me_private_glass.txt'),$package)
 function Hash($path){(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash}
 if(Get-Process MirrorsEdge -ErrorAction SilentlyContinue){throw 'Close Mirror''s Edge before changing the Mode 3 installation.'}
-if(-not (Test-Path -LiteralPath $exe) -or (Hash $exe) -ne 'A0F653B63B299D5D3899B8B4FA6E4D47EEB390BF26B1F020710482EABFE297F0'){throw 'Unsupported Mirror''s Edge executable.'}
+# Only setting up needs the verified executable; removal restores files this script owns (each checked against its recorded hash), so it still works after a game update.
+if(-not $Remove -and (-not (Test-Path -LiteralPath $exe) -or (Hash $exe) -ne 'A0F653B63B299D5D3899B8B4FA6E4D47EEB390BF26B1F020710482EABFE297F0')){throw 'Unsupported Mirror''s Edge executable.'}
 $manifest=$null
 $oldManifestText=if(Test-Path -LiteralPath $manifestPath){[IO.File]::ReadAllText($manifestPath)}else{$null}
 if(Test-Path -LiteralPath $manifestPath){

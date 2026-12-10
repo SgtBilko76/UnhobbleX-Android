@@ -31,6 +31,18 @@ namespace UnhobbleX
         public static int Request(int value) { return (value >> 4) & 3; }
     }
 
+    // Which games can run GPU PhysX on a card with the NVIDIA setting on GPU.  Older cards (RTX 40 and before) run it for every game.  RTX 50 (Blackwell) cards have no 32-bit CUDA, so NVIDIA's
+    // driver 591.44 (December 2025) added it back game by game: of ours Arkham City, Borderlands 2, Mafia II, Metro 2033, Metro: Last Light and Mirror's Edge.  Arkham Asylum was announced for
+    // early 2026 (not confirmed here), Cryostasis and the Mafia II Public Demo are not on the list; the loader's report of what the game really got (Processor) always decides in the end.
+    // Ids are the scene catalog's Game values.
+    static class GpuPhysXSupport
+    {
+        static readonly string[] BlackwellListed = { "ArkhamCity", "BL2", "Mafia2", "Metro2033", "MetroLL", "ME" };
+        public static bool IsBlackwell(string gpuName) { return gpuName != null && Regex.IsMatch(gpuName, @"RTX\s*50[0-9]0"); }
+        // Whether the setting can put this game on the GPU: always off Blackwell, and on it only for the listed games.  An unknown card name (null) counts as able.
+        public static bool CanRun(string gpuName, string game) { return !IsBlackwell(gpuName) || Array.IndexOf(BlackwellListed, game) >= 0; }
+    }
+
     sealed class ModeChoice
     {
         public readonly PhysMode Mode; public readonly string Label, ShortLabel, Caption, Tip;
@@ -52,7 +64,7 @@ namespace UnhobbleX
             float frameMs = Fin(SmoothedFrameMs);
             string frame = frameMs > 0 ? string.Format("{0:0.0} ms smoothed frame", frameMs) : "frame time pending";
             string gpu = (PerfFlags & 6) == 0 ? "GPU compute/render timing unavailable" : "GPU timing active";
-            return string.Format("UnhobbleX+ active · {0} effects · {1}\n{2} sprite modules / {3} goo LODs · {4:0.0}× · {5}\nBridge {6:0.00} ms/tick · apply {7:0.00} ms · last batch {8} emitters / {9} writes · {10}.",
+            return string.Format("UnhobbleX Max active · {0} effects · {1}\n{2} sprite modules / {3} goo LODs · {4:0.0}× · {5}\nBridge {6:0.00} ms/tick · apply {7:0.00} ms · last batch {8} emitters / {9} writes · {10}.",
                 backend, physx, SpriteModules, GooLods, Fin(Multiplier), frame, Fin(ControllerMs), Fin(ApplyMs), BatchEmitters, ParameterWrites, gpu);
         }
     }
@@ -109,34 +121,36 @@ namespace UnhobbleX
             return m == PhysMode.ProMax ? new[] { en, fx, pm } : m == PhysMode.Enhanced ? new[] { pm, en, fx } : new[] { pm, fx, en };
         }
 
-        const string ExactDescription = "UnhobbleX: threads supported CPU PhysX workloads with original effects. Exactness is validated per workload with matching inputs and time steps.";
+        const string OriginalDescription = "Stock PhysX (single-threaded). Runs the original, unmodified physics engine.";
+        const string ExactDescription = "Multithreaded CPU PhysX with stock effects. The physics give the same results as the original wherever this has been tested.";
         const string MaxFlight = "Hold the configured rise key to take off in no-clip flight. Flight controls are under Extra settings > Keyboard shortcuts.";
+        const string MirrorsEdgeMaxDescription = "UnhobbleX Max (Mirror's Edge): extra glass on door barges and takeoffs, plus glass, concrete and sparks on punches. Hold Left Click to keep punching. Choosing another mode lands you and restores collision. " + MaxFlight;
 
-        static ModeChoice OffChoice() { return new ModeChoice(PhysMode.Off, "1 · Original PhysX", "1 · Original", "the game's own", "Original PhysX: the game's own single-threaded PhysX code, unchanged."); }
+        static ModeChoice OffChoice() { return new ModeChoice(PhysMode.Off, "1 · Original PhysX", "1 · Original", "the game's own", OriginalDescription); }
         static ModeChoice ExactChoice() { return new ModeChoice(PhysMode.Exact, "2 · UnhobbleX", "2 · UnhobbleX", "Threaded CPU PhysX", ExactDescription); }
         static ModeChoice EnhancedChoice(int game)
         {
-            string detail = game == GameId.ArkhamCity ? "Arkham City simplifies dense smoke interactions, reduces cloth solver effort and can reduce cloth update frequency. Smoke, cloth motion and physics-dependent gameplay can change. Wider visual and stability validation is pending."
-                : game == GameId.Arkham ? "Arkham Asylum adjusts cloth solver effort. Lower effort can soften cloth or change tearing."
-                : game == GameId.Mafia2 ? "Mafia II Classic adjusts cloth solver effort. Resting debris reuses collision results, with regular checks for changes underneath it."
-                : game == GameId.Metro ? "Metro: Last Light resting particles reuse collision results, with regular support checks. Moving and disturbed particles resume normal collisions."
-                : game == GameId.Cryostasis ? "Cryostasis water uses fewer SPH neighbours and retires older particles when a fluid exceeds its budget."
-                : game == GameId.MirrorsEdge ? "Mirror's Edge runs the game's original particle collisions on the threaded CPU path. Select UnhobbleX Max for extra action effects."
-                : "Borderlands 2 uses the original particle budgets, emission rates and lifetimes. Goo uses cheaper simulation with gravity, collisions, grenade forces and approximate cohesion. Adaptive simulation detail starts on.";
+            string detail = game == GameId.ArkhamCity ? "Optimizes dense smoke and cloth physics for higher FPS. Cape motion and smoke density may look slightly different during heavy combat."
+                : game == GameId.Arkham ? "Reduces cloth solver passes to save CPU time. Capes may appear slightly softer or tear differently."
+                : game == GameId.Mafia2 ? "Optimizes coat cloth and puts settled rubble to sleep until disturbed, freeing up CPU time during shootouts."
+                : game == GameId.Metro ? "Puts settled fluid and debris particles to sleep until disturbed, reducing CPU load in prolonged combat."
+                : game == GameId.Cryostasis ? "Simplifies fluid particle interactions and culls older droplets under heavy load for smoother water effects."
+                : game == GameId.MirrorsEdge ? "Multithreads standard particle and glass collisions. Switch to UnhobbleX Max for extra combat debris and flight."
+                : "Keeps stock particle counts while running a lighter fluid simulation for acid and slag. Under heavy load it lowers fluid detail to keep the frame rate up.";
             return new ModeChoice(PhysMode.Enhanced, "3 · UnhobbleX+", "3 · UnhobbleX+", "Experimental", "UnhobbleX+ (experimental). " + detail);
         }
 
-        static ModeChoice GpuChoice() { return new ModeChoice(PhysMode.Gpu, "NVIDIA GPU PhysX", "GPU PhysX", "on the graphics card", "NVIDIA GPU PhysX, chosen in NVIDIA Control Panel: the game's PhysX effects run on the graphics card through NVIDIA's own PhysX. UnhobbleX has no effect on GPU PhysX; it only shows and records performance. To use UnhobbleX, set the PhysX processor to CPU in NVIDIA Control Panel and restart the game."); }
+        static ModeChoice GpuChoice() { return new ModeChoice(PhysMode.Gpu, "PhysX: GPU", "GPU PhysX", "on your graphics card", "PhysX runs on your graphics card, set in NVIDIA Control Panel. " + GpuNoEffect); }
 
         // What the GPU view says (Live monitor note, Test scenes, Benchmarks): UnhobbleX does nothing on GPU PhysX.
-        public const string GpuNoEffect = "UnhobbleX has no effect on GPU PhysX: it only shows and records performance. To use UnhobbleX, set the PhysX processor to CPU in NVIDIA Control Panel (Configure Surround, PhysX) and restart the game.";
+        public const string GpuNoEffect = "UnhobbleX shows and records performance here. To speed PhysX up with UnhobbleX, set the PhysX processor to CPU in NVIDIA Control Panel and restart the game.";
 
         static ModeChoice ProMaxChoice(int game)
         {
             string detail = game == GameId.Borderlands2
-                ? "UnhobbleX Max (Borderlands 2): maximum particles by default, with adaptive detail off, plus unlimited ammo and grenades. Other modes restore ammo use and movement."
-                : "UnhobbleX Max (Mirror's Edge): extra glass on door barges and takeoffs, plus glass, concrete and sparks on punches. Hold Mouse 1 to keep punching, with a 120° sweep every eleventh punch. Choosing another mode lands you and restores collision.";
-            return new ModeChoice(PhysMode.ProMax, "4 · UnhobbleX Max", "4 · Max", "effects + tools", detail + " " + MaxFlight);
+                ? "UnhobbleX Max (Borderlands 2): maximum particles by default, with adaptive detail off, plus unlimited ammo and grenades. Other modes restore ammo use and movement. " + MaxFlight
+                : MirrorsEdgeMaxDescription;
+            return new ModeChoice(PhysMode.ProMax, "4 · UnhobbleX Max", "4 · Max", "effects + tools", detail);
         }
 
         // connected: a game (or the demo) is connected.  hookOk .. effectsStatus: ParCtl.hook_ok, game, enabled, effects_mode, effects_status.  tele: ParCtl 0xD4 .. 0x110, or null.  effectsPromax: ParCtl.effects_promax.
@@ -166,7 +180,7 @@ namespace UnhobbleX
                 v.Choices.Add(GpuChoice());
                 v.Selected = PhysMode.Gpu;
                 v.RestartPending = gpuSetting == false;
-                v.Note = "NVIDIA GPU PhysX (NVIDIA Control Panel setting): the game's PhysX effects run on the graphics card" + card + ".\n"
+                v.Note = "PhysX runs on your graphics card" + card + ".\n"
                        + (v.RestartPending ? "The NVIDIA setting is now CPU: restart the game to use UnhobbleX. Until then UnhobbleX only shows and records performance." : GpuNoEffect);
                 return v;
             }
@@ -191,7 +205,7 @@ namespace UnhobbleX
             switch (v.Selected)
             {
                 case PhysMode.Off:
-                    v.Note = "Original PhysX: the game's own single-threaded PhysX code runs, unchanged.";
+                    v.Note = OriginalDescription;
                     break;
                 case PhysMode.Exact:
                     v.Note = ExactDescription;
@@ -205,7 +219,7 @@ namespace UnhobbleX
                         ? string.Format(CultureInfo.InvariantCulture, "UnhobbleX+ adaptive cloth and settled debris: {0:0}% cloth budget target, 60 FPS target. Resting debris sleeps collision work; native support rechecks every 0.1 s.\n{1}", (tele != null ? tele.Multiplier : .7f)*100, effectsStatus == EffectsStatus.Active ? "Active; authored iterations restored after every step." : "Waiting for the next cloth step.")
                         : game == GameId.MirrorsEdge
                         ? (v.Selected == PhysMode.ProMax
-                            ? (effectsStatus == EffectsStatus.Active ? "UnhobbleX Max: 12-copy glass bursts by default on punches, barges and takeoffs. Punches also add concrete and sparks. Hold Mouse 1 to keep punching, with a 120° sweep every eleventh punch. " + MaxFlight : "UnhobbleX Max: waiting for the glass action bridge.")
+                            ? (effectsStatus == EffectsStatus.Active ? MirrorsEdgeMaxDescription : "UnhobbleX Max: waiting for the glass action bridge.")
                             : "UnhobbleX+: threaded CPU PhysX with stock effects and particle budgets. UnhobbleX Max enables extra action effects.")
                         : game == GameId.Cryostasis
                         ? "UnhobbleX+ (experimental): the water leaves out its farthest SPH neighbours. Water motion can differ slightly."
@@ -217,15 +231,17 @@ namespace UnhobbleX
                                 (tele == null ? "" : string.Format(CultureInfo.CurrentCulture, "\nBridge {0:0.00} ms/tick.", tele.ControllerMs))
                             : "UnhobbleX+: waiting for the optimized goo physics bridge.")
                         : effectsStatus == EffectsStatus.Active
-                        ? (tele != null ? tele.Describe() : "UnhobbleX+: richer cosmetic particles and simpler goo physics are active.")
-                        : "UnhobbleX+: waiting for the game to apply richer cosmetic particles and simpler goo physics.";
+                        ? (tele != null ? tele.Describe() : "Maximum particles and simpler goo physics are active.")
+                        : "Waiting for the game to apply maximum particles and simpler goo physics.";
                     break;
             }
             if (game == GameId.Borderlands2 && v.Selected == PhysMode.ProMax) v.Note = "UnhobbleX Max: unlimited ammo and grenades. " + MaxFlight + "\n" + v.Note;
             if (v.Selected < PhysMode.Enhanced && game == GameId.Borderlands2 && effectsStatus == EffectsStatus.Active) v.Note += "\nRestoring the original effects…";   // the bridge has been asked to, and has not finished
             if (extra.Length > 0) v.Note += "\n" + extra;
             if (gpuSetting == true && Processor.IsKnown(processor))
-                v.Note += "\nThe NVIDIA setting asks for GPU PhysX" + card + ", but this game created its PhysX on the CPU (the game's own PhysX option, or the setting changed after the game started: a restart then puts it on the GPU, where UnhobbleX has no effect).";
+                v.Note += GpuPhysXSupport.IsBlackwell(gpuName)
+                    ? "\nNote: RTX 50-series cards only support GPU PhysX in select games. Games outside NVIDIA's list run PhysX on the CPU, so UnhobbleX works here."
+                    : "\nThe NVIDIA setting asks for GPU PhysX" + card + ", but this game created its PhysX on the CPU (the game's own PhysX option, or the setting changed after the game started: a restart then puts it on the GPU, where UnhobbleX has no effect).";
             return v;
         }
 

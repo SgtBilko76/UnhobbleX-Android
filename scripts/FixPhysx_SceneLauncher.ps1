@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Arkham', 'ArkhamCity', 'BL2', 'ME', 'Cryo', 'Mafia2', 'Metro2033', 'MetroLL')][string]$Game,
+    [ValidateSet('Arkham', 'ArkhamCity', 'BL2', 'ME', 'Cryo', 'Mafia2', 'Mafia2Demo', 'Metro2033', 'MetroLL')][string]$Game,
     [string]$SceneId,
     [string]$GameDirectory,
     [ValidateSet('window1080','window720','fullscreen')][string]$DisplayMode='window1080',
@@ -18,10 +18,11 @@ param(
     [switch]$DryRun,
     [switch]$Diagnostics,
     [string]$RecordTrack,                      # BL2 maps: save a demo take (needs a loader built with the local recorder)
-    [string]$ReplayTrack,                      # BL2 maps: replay a take, once per mode in -ReplayModes
+    [string]$ReplayTrack,                      # BL2 maps, Mafia II Public Demo distillery street, or a Metro: Last Light fire take
     [string]$ReplayModes = 'off,all,enhanced',
     [string]$ModeSchedule,
-    [switch]$Capture                           # record each replay's game window with ffmpeg
+    [switch]$Capture,                          # record each replay's game window with ffmpeg
+    [ValidateSet('default','off','0.5x','2x','3x','4x')][string]$MetroSsaa = 'default'
 )
 $ErrorActionPreference = 'Stop'
 $UxRoot=if((Split-Path $PSScriptRoot -Leaf) -eq 'scripts'){Split-Path $PSScriptRoot}else{$PSScriptRoot}   # repo root in the source tree; the extracted copy keeps everything flat
@@ -38,7 +39,7 @@ if($RestoreDisplayRun) {
     Write-Output 'Original display-launch files restored.';exit 0
 }
 $display=Get-UnhobbleXSceneDisplay -Mode $DisplayMode -BackgroundLaunch:$BackgroundLaunch
-$cryoThreads = if ($PSBoundParameters.ContainsKey('Threads')) { @{ Threads = $Threads } } else { @{} }   # Cryostasis and Arkham City: their own default (12) unless given
+$cryoThreads = if ($PSBoundParameters.ContainsKey('Threads')) { @{ Threads = $Threads } } else { @{} }   # Cryostasis, Arkham City and both Metros: their own default (12) unless given
 if ($CleanupReceipt) { $env:UNHOBBLEX_SCENE_CLEANUP_RECEIPT = [IO.Path]::GetFullPath($CleanupReceipt) }
 $catalog = Get-Content -LiteralPath (Join-Path $UxRoot 'SceneCatalog.json') -Raw | ConvertFrom-Json
 
@@ -50,6 +51,7 @@ function Get-Scene([string]$GameId, [string]$Id) {
 
 function Get-GameDirectory([string]$GameId) {
     if ($GameDirectory) { return [IO.Path]::GetFullPath($GameDirectory) }
+    if ($GameId -eq 'Mafia2Demo') { return Find-UnhobbleXGameDirectory -Game Mafia2Demo }
     if ($GameId -eq 'ME') {
         $directory = Find-UnhobbleXGameDirectory -Game ME
         if ($directory) { return $directory }
@@ -165,11 +167,20 @@ function Clear-UnhobbleXPhysXProcessorRequest([string]$Directory) {
 
 function Invoke-Scene([string]$GameId, [string]$Id) {
     $scene = Get-Scene $GameId $Id
+    if ($MetroSsaa -ne 'default' -and ($GameId -ne 'MetroLL' -or $scene.Route -notlike 'map:*')) {
+        throw 'SSAA levels are available for Metro: Last Light level scenes.'
+    }
+    if ($GameId -in @('Mafia2','Mafia2Demo') -and ($RecordTrack -or $ModeSchedule -or $Capture -or ($ReplayTrack -and $scene.Kind -ne 'MafiaDemoStreet'))) {
+        throw 'Mafia II supports gameplay replay only in the Public Demo Distillery street scene.'
+    }
+    if ($GameId -in @('Metro2033','MetroLL') -and ($RecordTrack -or $ModeSchedule -or $Capture -or ($ReplayTrack -and ($GameId -ne 'MetroLL' -or $scene.Route -notlike 'map:*')))) {
+        throw 'Metro supports only fire takes, and only in Metro: Last Light level scenes.'
+    }
     $dir = Get-GameDirectory $GameId
     $processor = Get-UnhobbleXPhysXProcessor
     if ($HookMode -eq 'gpu') { $HookMode = 'off' }      # (this function's copy) older callers' GPU runs: the hook starts off.  A game that really gets the GPU has its hook switched off by the loader
-                                                        # (a card without 32-bit CUDA falls back to the CPU despite the setting, and then keeps the chosen mode)
-    $exeName = if ($GameId -eq 'BL2') { 'Borderlands2.exe' } elseif($GameId -eq 'ME') {'MirrorsEdge.exe'} elseif ($GameId -eq 'Cryo') { 'cryostasis.exe' } elseif($GameId -eq 'Mafia2') {'mafia2.exe'} elseif($GameId -eq 'Metro2033') {'metro2033.exe'} elseif($GameId -eq 'MetroLL') {'MetroLL.exe'} elseif($GameId -eq 'ArkhamCity') {'BatmanAC.exe'} else { 'ShippingPC-BmGame.exe' }
+                                                        # (a game the card cannot run on the GPU, an RTX 50 card with a game outside NVIDIA's list, falls back to the CPU despite the setting, and then keeps the chosen mode)
+    $exeName = if ($GameId -eq 'BL2') { 'Borderlands2.exe' } elseif($GameId -eq 'ME') {'MirrorsEdge.exe'} elseif ($GameId -eq 'Cryo') { 'cryostasis.exe' } elseif($GameId -in @('Mafia2','Mafia2Demo')) {'mafia2.exe'} elseif($GameId -eq 'Metro2033') {'metro2033.exe'} elseif($GameId -eq 'MetroLL') {'MetroLL.exe'} elseif($GameId -eq 'ArkhamCity') {'BatmanAC.exe'} else { 'ShippingPC-BmGame.exe' }
     $exe = Join-Path $dir $exeName
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Game executable not found: $exe" }
     if ($GameId -eq 'BL2') {
@@ -192,10 +203,14 @@ function Invoke-Scene([string]$GameId, [string]$Id) {
     try {
     if(!$DryRun){$displayRun=Start-UnhobbleXDisplayRun $dir (Join-Path $UxRoot 'loader\PhysXLoader.dll') $display;Clear-UnhobbleXPhysXProcessorRequest $dir}
     Write-Output '[scene-launch-ready]'
-    if ($GameId -eq 'Mafia2') {
-        if ($scene.Route -ne 'benchmark') { throw 'Unsupported Mafia II benchmark route.' }
+    if ($scene.Kind -in @('MafiaBenchmark','MafiaDemoStreet','MafiaDemoYard')) {
+        $street=$scene.Kind -eq 'MafiaDemoStreet'
+        $yard=$scene.Kind -eq 'MafiaDemoYard'
+        if (($street -and ($GameId -ne 'Mafia2Demo' -or $scene.Route -ne 'distillery-street')) -or
+            ($yard -and ($GameId -ne 'Mafia2Demo' -or $scene.Route -ne 'front-yard')) -or
+            (!$street -and !$yard -and $scene.Route -ne 'benchmark')) { throw 'Unsupported Mafia II scene route.' }
         $startMode=if($HookMode -eq 'off'){'off'}elseif($HookMode -eq 'all'){'exact'}else{'enhanced'}
-        & (Join-Path $PSScriptRoot 'Mafia2_TestMode3.ps1') -GameDirectory $dir -DisplayMode $DisplayMode -Seconds (Get-UnhobbleXSceneLimit $CloseAfterSeconds $scene.MinimumSeconds) -StartMode $startMode -Diagnostics:$Diagnostics -DryRun:$DryRun
+        & (Join-Path $PSScriptRoot 'Mafia2_TestMode3.ps1') -Demo:($GameId -eq 'Mafia2Demo') -Street:$street -Yard:$yard -ReplayTrack $ReplayTrack -GameDirectory $dir -DisplayMode $DisplayMode -Seconds (Get-UnhobbleXSceneLimit $CloseAfterSeconds $scene.MinimumSeconds) -StartMode $startMode -Diagnostics:$Diagnostics -DryRun:$DryRun
         return
     }
     if ($GameId -eq 'ArkhamCity') {
@@ -210,7 +225,7 @@ function Invoke-Scene([string]$GameId, [string]$Id) {
     }
     if ($GameId -in @('Metro2033', 'MetroLL')) {
         if (-not $DryRun) { [void](Start-Panel) }
-        & (Join-Path $PSScriptRoot 'Metro_TestScene.ps1') -Game $GameId -GameDirectory $dir -DisplayMode $DisplayMode -Route $scene.Route -Seconds (Get-UnhobbleXSceneLimit $CloseAfterSeconds $scene.MinimumSeconds) -StartMode $(if ($HookMode -eq 'off') { 'off' } elseif ($HookMode -eq 'enhanced' -and $GameId -eq 'MetroLL') { 'enhanced' } else { 'exact' }) -DryRun:$DryRun
+        & (Join-Path $PSScriptRoot 'Metro_TestScene.ps1') -Game $GameId -GameDirectory $dir -DisplayMode $DisplayMode -Route $scene.Route -Seconds (Get-UnhobbleXSceneLimit $CloseAfterSeconds $scene.MinimumSeconds) -StartMode $(if ($HookMode -eq 'off') { 'off' } elseif ($HookMode -eq 'enhanced' -and $GameId -eq 'MetroLL') { 'enhanced' } else { 'exact' }) @cryoThreads -DryRun:$DryRun -MetroSsaa $MetroSsaa -ReplayTrack $ReplayTrack
         return
     }
     if ($GameId -eq 'Cryo') {
@@ -276,7 +291,8 @@ function Invoke-Scene([string]$GameId, [string]$Id) {
 
     } finally {
         if($displayRun){
-            $profileRestored=($scene.Kind -notin @('BL2Benchmark','MEFlyby') -or !$CleanupReceipt -or [IO.File]::Exists($CleanupReceipt))
+            $profileRestored=($scene.Kind -notin @('BL2Benchmark','MEFlyby','MafiaBenchmark','MafiaDemoStreet','MafiaDemoYard') -or !$CleanupReceipt -or
+                ([IO.File]::Exists($CleanupReceipt) -and [IO.File]::ReadAllText($CleanupReceipt).Trim() -eq 'complete'))
             if($CleanupReceipt -and [IO.File]::Exists($CleanupReceipt)){[IO.File]::Delete($CleanupReceipt)}
             Restore-UnhobbleXDisplayRun $displayRun
             if($CleanupReceipt -and $profileRestored){[IO.File]::WriteAllText($CleanupReceipt,'complete')}
@@ -294,11 +310,11 @@ if ($DryRun) { throw 'Choose -Game and -SceneId when using -DryRun.' }
 # One key selects a game or scene; no Enter key is needed.
 while ($true) {
     Clear-Host
-    Write-Host "UnhobbleX - PhysX test scenes`n`n  1. Batman: Arkham Asylum GOTY`n  2. Borderlands 2`n  3. Mirror's Edge`n  4. Cryostasis Tech Demo`n  5. Mafia II Classic`n  6. Metro 2033`n  7. Metro: Last Light`n  8. Batman: Arkham City GOTY`n  Q. Quit`n"
+    Write-Host "UnhobbleX - PhysX test scenes`n`n  1. Batman: Arkham Asylum GOTY`n  2. Borderlands 2`n  3. Mirror's Edge`n  4. Cryostasis Tech Demo`n  5. Mafia II Classic`n  6. Metro 2033`n  7. Metro: Last Light`n  8. Batman: Arkham City GOTY`n  9. Mafia II Public Demo`n  Q. Quit`n"
     Write-Host 'Choose a game: ' -NoNewline
     $key = [Console]::ReadKey($true).KeyChar.ToString().ToUpperInvariant()
     if ($key -eq 'Q') { exit 0 }
-    $gameId = if ($key -eq '1') { 'Arkham' } elseif ($key -eq '2') { 'BL2' } elseif ($key -eq '3') {'ME'} elseif ($key -eq '4') { 'Cryo' } elseif ($key -eq '5') { 'Mafia2' } elseif ($key -eq '6') { 'Metro2033' } elseif ($key -eq '7') { 'MetroLL' } elseif ($key -eq '8') { 'ArkhamCity' } else { continue }
+    $gameId = if ($key -eq '1') { 'Arkham' } elseif ($key -eq '2') { 'BL2' } elseif ($key -eq '3') {'ME'} elseif ($key -eq '4') { 'Cryo' } elseif ($key -eq '5') { 'Mafia2' } elseif ($key -eq '6') { 'Metro2033' } elseif ($key -eq '7') { 'MetroLL' } elseif ($key -eq '8') { 'ArkhamCity' } elseif ($key -eq '9') { 'Mafia2Demo' } else { continue }
     $scenes = @($catalog | Where-Object { $_.Game -eq $gameId })
     Clear-Host
     Write-Host "UnhobbleX - $gameId test scenes`n"
@@ -311,7 +327,7 @@ while ($true) {
     if (-not [int]::TryParse($key, [ref]$number) -or $number -lt 1 -or $number -gt $scenes.Count) { continue }
     Write-Host ''
     $previousHookMode=$HookMode
-    try { if($gameId -in @('ME','Mafia2')){$HookMode='enhanced'}; Invoke-Scene $gameId $scenes[$number - 1].Id }
+    try { if($gameId -in @('ME','Mafia2','Mafia2Demo')){$HookMode='enhanced'}; Invoke-Scene $gameId $scenes[$number - 1].Id }
     catch { Write-Host $_.Exception.Message -ForegroundColor Red }
     finally {$HookMode=$previousHookMode}
     Write-Host "`nPress any key to return to the scene launcher."

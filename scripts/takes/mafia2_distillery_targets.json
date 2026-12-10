@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "kind": "mafia-street-take",
+  "scene": "distillery-street",
+  "title": "Distillery street · Cars, crates and windows",
+  "duration": 60.6,
+  "hold_aim": true,
+  "bursts": [
+    { "target": "Red car by the curb", "vehicle": "curb-car", "damage_gain": 5, "aim_ms": 0, "fire_ms": 1200, "release_ms": 13400, "stand_cm": [-153622, -9679, -1837], "target_cm": [-152744, -9498, -1550], "target_end_cm": [-152744, -9580, -1575] },
+    { "target": "Black sedan across the street", "vehicle": "sedan", "damage_gain": 8, "aim_ms": 15000, "fire_ms": 16200, "release_ms": 31400, "stand_cm": [-154000, -9900, -1837], "target_cm": [-153500, -10000, -1545] },
+    { "target": "Black coupe by the fence", "vehicle": "coupe", "damage_gain": 5, "advance_on_explosion": true, "aim_ms": 32800, "fire_ms": 34100, "release_ms": 45000, "stand_cm": [-154000, -9210, -1837], "target_cm": [-153440, -9720, -1545] },
+    { "target": "Wooden crates at ground level", "aim_ms": 45100, "fire_ms": 45350, "release_ms": 47850, "stand_cm": [-154000, -9550, -1837], "target_cm": [-152850, -9775, -1480], "target_end_cm": [-152850, -10135, -1480] },
+    { "target": "Upper wooden crates by the doorway", "aim_ms": 47850, "fire_ms": 48150, "release_ms": 49500, "stand_cm": [-154000, -9550, -1837], "target_cm": [-152850, -10110, -1580], "target_end_cm": [-152850, -9950, -1580] },
+    { "target": "Upper factory panes, left to right", "aim_ms": 49500, "fire_ms": 49900, "release_ms": 53000, "stand_cm": [-154000, -9550, -1837], "target_cm": [-152850, -9170, -1880], "target_end_cm": [-152850, -10050, -1880] },
+    { "target": "Middle factory panes, right to left", "aim_ms": 53000, "fire_ms": 53350, "release_ms": 56450, "stand_cm": [-154000, -9550, -1837], "target_cm": [-152850, -10050, -1785], "target_end_cm": [-152850, -9170, -1785] },
+    { "target": "Lower factory panes, left to right", "aim_ms": 56450, "fire_ms": 56800, "release_ms": 59900, "stand_cm": [-154000, -9550, -1837], "target_cm": [-152850, -9170, -1680], "target_end_cm": [-152850, -10050, -1680] }
+  ]
+}

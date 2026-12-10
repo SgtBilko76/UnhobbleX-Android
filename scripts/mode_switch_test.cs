@@ -179,7 +179,7 @@ static class ModeSwitchTest
         try
         {
             CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-            Eq("UnhobbleX+ active · CPU effects · CPU PhysX hook enabled\n118 sprite modules / 7 goo LODs · 3.2× · 19.4 ms smoothed frame\nBridge 0.21 ms/tick · apply 0.04 ms · last batch 14 emitters / 42 writes · GPU compute/render timing unavailable.",
+            Eq("UnhobbleX Max active · CPU effects · CPU PhysX hook enabled\n118 sprite modules / 7 goo LODs · 3.2× · 19.4 ms smoothed frame\nBridge 0.21 ms/tick · apply 0.04 ms · last batch 14 emitters / 42 writes · GPU compute/render timing unavailable.",
                Sample().Describe(), "telemetry text");
             var t = new EffectsTelemetry { Backend = 3, ActiveCaps = 0, PerfFlags = 6, Multiplier = float.NaN, ControllerMs = float.PositiveInfinity, ApplyMs = float.NegativeInfinity, SmoothedFrameMs = float.NaN };
             string d = t.Describe();
@@ -194,12 +194,12 @@ static class ModeSwitchTest
     static void TestWording()
     {
         ModeView v = ModeView.From(true, true, GameId.Metro, 1, 0, 0, null);
-        Eq("UnhobbleX: threads supported CPU PhysX workloads with original effects. Exactness is validated per workload with matching inputs and time steps.", v.Note, "Exact note");
+        Eq("Multithreaded CPU PhysX with stock effects. The physics give the same results as the original wherever this has been tested.", v.Note, "Exact note");
         Eq("Threaded CPU PhysX", v.Choices[1].Caption, "Exact caption");
         Eq(v.Note, v.Choices[1].Tip, "Exact note and tooltip use the same scope");
         Eq("1 · Original PhysX|2 · UnhobbleX", v.Choices[0].Label + "|" + v.Choices[1].Label, "labels");
         v = ModeView.From(true, true, GameId.Metro, 0, 0, 0, null);
-        Eq("Original PhysX: the game's own single-threaded PhysX code runs, unchanged.", v.Note, "Off note");
+        Eq("Stock PhysX (single-threaded). Runs the original, unmodified physics engine.", v.Note, "Off note");
         v = ModeView.From(true, true, GameId.Borderlands2, 1, 1, EffectsStatus.Ready, null);
         Eq("3 · UnhobbleX+|3 · UnhobbleX+|Experimental", v.Choices[2].Label + "|" + v.Choices[2].ShortLabel + "|" + v.Choices[2].Caption, "the enhanced choice's texts");
         Check(!v.Note.Contains("FPS"), "the BL2 status leaves the configured adaptive target to the monitor");
@@ -207,11 +207,11 @@ static class ModeSwitchTest
         foreach (ModeChoice c in v.Choices) Check(c.Label.Length > 0 && c.ShortLabel.Length > 0 && c.Caption.Length > 0 && c.Tip.Length > 0 && c.ShortLabel.Length <= c.Label.Length, "texts of " + c.Mode);
         Eq("Off,Exact,Enhanced,ProMax", Names(v), "order");
         v = ModeView.From(true, true, GameId.Borderlands2, 1, 0, EffectsStatus.Absent, null);
-        Check(v.Note.StartsWith("UnhobbleX:") && v.Note.Contains("once you are in a level") && !v.Note.Contains("SDK") && v.Note.EndsWith("see physx_loader.log."), "Borderlands 2 before the bridge is ready says when it starts");
+        Check(v.Note.StartsWith("Multithreaded CPU PhysX") && v.Note.Contains("once you are in a level") && !v.Note.Contains("SDK") && v.Note.EndsWith("see physx_loader.log."), "Borderlands 2 before the bridge is ready says when it starts");
         v = ModeView.From(true, true, GameId.Borderlands2, 1, 0, EffectsStatus.Failed, null);
         Check(v.Warn && v.Note.EndsWith("Restart the game to try again."), "Borderlands 2, bridge failed");
         v = ModeView.From(true, true, GameId.Borderlands2, 1, 0, EffectsStatus.Active, null);
-        Eq("UnhobbleX: threads supported CPU PhysX workloads with original effects. Exactness is validated per workload with matching inputs and time steps.\nRestoring the original effects…", v.Note, "asked to go back to the original effects, the bridge has not finished");
+        Eq("Multithreaded CPU PhysX with stock effects. The physics give the same results as the original wherever this has been tested.\nRestoring the original effects…", v.Note, "asked to go back to the original effects, the bridge has not finished");
     }
 
     // ---- the numbers the panel repeats are the loader's (loader/par_ctl.h): the game ids, the effects words, and the control block version
@@ -297,11 +297,31 @@ static class ModeSwitchTest
             Check(!ModeView.From(true, false, game, enabled, fx, status, null, pm, known, true).Usable, "no hook on the CPU: nothing to switch");
             var onGpu = ModeView.From(true, true, game, enabled, fx, status, null, pm, gpu, true, -1, "Card");
             Check(onGpu.OnGpu && onGpu.Selected == PhysMode.Gpu && onGpu.Choices.Count == 1 && !onGpu.Offers(PhysMode.Exact) && onGpu.Note.Contains("graphics card (Card)"), "on the GPU: GPU PhysX only, card named");
-            Check(onGpu.Note.Contains("no effect") && onGpu.Note.Contains("NVIDIA Control Panel") && !onGpu.RestartPending, "on the GPU: says UnhobbleX has no effect and where to change it");
+            Check(onGpu.Note.Contains("shows and records") && onGpu.Note.Contains("NVIDIA Control Panel") && !onGpu.RestartPending, "on the GPU: says UnhobbleX only shows and records and where to change it");
             Check(onGpu.Step(1) == PhysMode.Gpu && onGpu.Step(-1) == PhysMode.Gpu, "on the GPU the keys have nowhere to go");
             var settingNowCpu = ModeView.From(true, true, game, 1, 0, status, null, 0, gpu, false);
             Check(settingNowCpu.Selected == PhysMode.Gpu && settingNowCpu.RestartPending && settingNowCpu.Note.Contains("restart the game"), "the game's own report wins; a CPU setting waits for a restart");
         }
+        // RTX 50 (Blackwell): NVIDIA's driver 591.44 runs GPU PhysX only for its list of games; every older card runs them all
+        foreach (string card in new[] { "NVIDIA GeForce RTX 5050", "NVIDIA GeForce RTX 5060 Ti", "NVIDIA GeForce RTX 5070", "NVIDIA GeForce RTX 5080", "NVIDIA GeForce RTX 5090" })
+        {
+            Check(GpuPhysXSupport.IsBlackwell(card), card + " is Blackwell");
+            foreach (string listed in new[] { "ArkhamCity", "BL2", "Mafia2", "Metro2033", "MetroLL", "ME" })
+                Check(GpuPhysXSupport.CanRun(card, listed), card + " runs " + listed + " on the GPU");
+            foreach (string unlisted in new[] { "Cryo", "Mafia2Demo", "Arkham" })
+                Check(!GpuPhysXSupport.CanRun(card, unlisted), card + " does not run " + unlisted + " on the GPU");
+        }
+        foreach (string card in new[] { "NVIDIA GeForce RTX 3090", "NVIDIA GeForce RTX 4090", "NVIDIA GeForce GTX 1080 Ti", "NVIDIA GeForce RTX 3050", null })
+        {
+            Check(!GpuPhysXSupport.IsBlackwell(card), (card ?? "(no card name)") + " is not Blackwell");
+            foreach (string any in new[] { "ArkhamCity", "BL2", "Mafia2", "Metro2033", "MetroLL", "ME", "Cryo", "Mafia2Demo", "Arkham" })
+                Check(GpuPhysXSupport.CanRun(card, any), (card ?? "(no card name)") + " runs " + any + " on the GPU");
+        }
+        var blackwellCpuGame = ModeView.From(true, true, GameId.Cryostasis, 1, 0, 0, null, 0, Processor.Known, true, -1, "NVIDIA GeForce RTX 5080");
+        Check(!blackwellCpuGame.OnGpu && blackwellCpuGame.Offers(PhysMode.Exact) && blackwellCpuGame.Note.Contains("RTX 50-series") && blackwellCpuGame.Note.Contains("UnhobbleX works here"),
+              "RTX 50 with the setting on GPU and a game outside NVIDIA's list: the CPU modes, with the reason");
+        var blackwellGpuGame = ModeView.From(true, false, GameId.ArkhamCity, 1, 0, 0, null, 0, Processor.Known | Processor.Gpu, true, -1, "NVIDIA GeForce RTX 5080");
+        Check(blackwellGpuGame.OnGpu && blackwellGpuGame.Selected == PhysMode.Gpu && blackwellGpuGame.Choices.Count == 1 && !blackwellGpuGame.RestartPending, "RTX 50 with a listed game that really got the GPU: GPU PhysX, no warning");
         int en, ef, pmx; ModeView.Request(PhysMode.Gpu, out en, out ef, out pmx);
         Check(en == 0 && ef == 0 && pmx == 0, "GPU PhysX keeps the CPU hooks off");
         var unknown = ModeView.From(true, true, GameId.Metro, 1, 0, 0, null, 0, 0, true, -1);

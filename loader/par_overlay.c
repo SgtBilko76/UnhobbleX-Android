@@ -787,7 +787,7 @@ static void capsule(Img* im, float x0, float y0, float x1, float y1, float r, un
 
 // ---- the stickmen strip: the panel's hobble meter (HobblePanel in tools/UnhobbleX/UnhobbleX.cs) cut down to what reads at this size: the same inputs, cargo classes and smoothing
 static const double k_class_ms[5] = { 0.5, 1.5, 3.0, 5.5, 9.2 };               // cargo classes by one-thread PhysX ms per frame
-static const char* const k_cargo[6] = { "AN EMPTY CART", "A CRATE", "CRATE + BARREL", "AN X87 ANVIL", "A MEGA GPU", "A LOCKED SAFE" };
+static const char* const k_cargo[6] = { "AN EMPTY CART", "A CRATE", "CRATE + BARREL", "AN X87 ANVIL", "A FULL CART", "EVERYTHING" };
 static int class_of(double ms) { int c = 0; while (c < 5 && ms >= k_class_ms[c]) ++c; return c; }
 static double effort_of(double fps)                                            // 0 relaxed from ~100 fps, a quarter at 60, half at 40, flat out at 15
 {
@@ -820,6 +820,7 @@ void ovl_haul_step(OvlHaul* h, double dt, double fps, double load_ms, double sha
     else if (h->cls > 0 && h->load < k_class_ms[h->cls - 1] * 0.90) h->cls = class_of(h->load);
     h->log_fps += (log(fps > 1.0 ? fps : 1.0) - h->log_fps) * (1.0 - exp(-dt / 0.35));
     h->effort = effort_of(exp(h->log_fps));
+    h->strain = fmin(1.0, h->share / 0.6);                                     // as the panel's FullStrain
     h->team += (team_of(threads) - h->team) * (1.0 - exp(-dt / 0.25));
     s = 1.25 - 1.1 * h->effort;                                                // 1.25 sprinting .. 0.15 crawling
     h->phase = fmod(h->phase + dt * (2.0 + 5.0 * s), 2.0 * 3.14159265358979 * 64.0);   // (slower than the panel's: the strip moves at 10 frames a second)
@@ -950,22 +951,24 @@ static void render_strip(Img* im, const OvlFull* f, float sc, int top)
 #define U(v) ((int)((v) * sc + 0.5f))
     const OvlHaul* h = f->haul; int xl = U(14), xr = im->w - U(10), pxC; float u = sc, gy = (float)(top + U(56)), s = 0.55f * sc; char cap[64];
     int moving = h && h->primed, phys = moving && f->load_ms > 0.0 && f->in.physx_ms >= 0.0;
-    double t = moving ? h->effort : 0.0, sp = 1.25 - 1.1 * t, stride = fmin(1.2, 0.35 + 0.65 * sp), lean = 0.12 + 0.50 * t;
+    // the pace (stride, ground) is the frame rate; the strain (lean, colour) is the physics share of the frame, as in the panel
+    double t = moving ? h->effort : 0.0, st = phys ? h->strain : 0.0, sp = 1.25 - 1.1 * t, stride = fmin(1.2, 0.35 + 0.65 * sp), lean = 0.12 + 0.50 * st;
     double anch = moving ? t * fmax(0.0, fmin(1.0, 1.0 - h->share / 0.35)) : 0.0;  // slowness the physics cannot explain (as the panel's game-logic load)
-    unsigned col = moving ? effort_tint(t) : 0x96AACDu;
-    int n = moving ? (int)(h->team + 0.5) : 1, cls = phys ? h->cls : 0, threads = f->threads < 1 ? 1 : f->threads;
+    unsigned col = moving && f->load_ms >= 0 && f->in.physx_ms >= 0 ? effort_tint(st) : 0x96AACDu;     // (still measuring: no colour says how hard it is yet)
+    int n = moving ? (int)(h->team + 0.5) : 1, cls = phys ? h->cls : 0, threads = f->threads < 1 ? 1 : f->threads, pulling;
+    int wk = f->workers <= 0 || f->workers > threads ? threads : f->workers;      // the threads that took part
     float gap = 13 * u, span, rear, lead, xmin, xmax; Pt hands[12], attach, prev;
-    // caption: who carries what on the left, and a measured fact on the right: in Original PhysX the share of the frame the physics takes, with UnhobbleX how much
-    // faster the threads get it done than one would (the one-thread work over the time it takes now), or that the steps are too small to split.  (The picture's pace
-    // is the frame rate; the words only say what the physics numbers say.)
+    // caption: who carries what on the left, and a measured fact on the right: in Original PhysX the share of the frame the physics takes, with UnhobbleX nothing
+    // (no speed-up figure), or that the steps are too small to split (the one-thread work over the time it takes now under 1.3).  (The picture's pace is the frame
+    // rate; the words only say what the physics numbers say.)
     {
-        char fact[32]; unsigned fcol = C_BRIGHT; double share = f->in.st.valid && f->in.st.frame_ms > 0.0 && f->in.physx_ms >= 0.0 ? f->in.physx_ms / f->in.st.frame_ms : -1.0;
+        char fact[32]; unsigned fcol = C_BRIGHT, capcol = col; double share = f->in.st.valid && f->in.st.frame_ms > 0.0 && f->in.physx_ms >= 0.0 ? f->in.physx_ms / f->in.st.frame_ms : -1.0;
         double speed = f->in.physx_ms > 0.0 && f->load_ms > 0.0 ? f->load_ms / f->in.physx_ms : 1.0; int pct = share < 0.0 ? 0 : (int)((share > 1.0 ? 1.0 : share) * 100.0 + 0.5);
         fact[0] = 0;
         if (!moving) snprintf(cap, sizeof(cap), "WAITING FOR FRAMES");
-        else if (f->load_ms < 0 || f->in.physx_ms < 0) snprintf(cap, sizeof(cap), "PHYSICS LOAD NOT MEASURED YET");
+        else if (f->load_ms < 0 || f->in.physx_ms < 0) snprintf(cap, sizeof(cap), "MEASURING PHYSICS...");
         else if (!phys) snprintf(cap, sizeof(cap), "NO PHYSICS TO HAUL RIGHT NOW");
-        else if (anch > 0.25) { snprintf(cap, sizeof(cap), "PHYSICS IS FINE"); snprintf(fact, sizeof(fact), "THE GAME IS THE SLOW PART"); }
+        else if (anch > 0.25) { snprintf(cap, sizeof(cap), "PHYSICS IS FINE"); snprintf(fact, sizeof(fact), "THE GAME IS THE SLOW PART"); capcol = effort_tint(t); }
         else if (threads == 1) {                                               // Original PhysX (or a hook that runs one thread): the share of every frame
             snprintf(cap, sizeof(cap), "1 THREAD %s %s", share >= 0.5 ? "DRAGS" : share >= 0.2 ? "HAULS" : "CARRIES", k_cargo[cls]);
             snprintf(fact, sizeof(fact), "%d%% OF FRAME", pct);
@@ -973,14 +976,12 @@ static void render_strip(Img* im, const OvlFull* f, float sc, int top)
         } else if (speed < 1.3) {                                              // the threads are there, but the steps are too small to be worth splitting
             snprintf(cap, sizeof(cap), "%d THREADS ON %s", threads, k_cargo[cls]);
             snprintf(fact, sizeof(fact), "TOO SMALL TO SPLIT");
-        } else {
-            snprintf(cap, sizeof(cap), "%d THREADS SHARE %s", threads, k_cargo[cls]);
-            snprintf(fact, sizeof(fact), "%.1fX FASTER", speed > 99.0 ? 99.0 : speed);
-        }
+        } else if (wk < threads) snprintf(cap, sizeof(cap), "%d OF %d THREADS SHARE %s", wk, threads, k_cargo[cls]);
+        else snprintf(cap, sizeof(cap), "%d THREADS SHARE %s", threads, k_cargo[cls]);
         {
             char whole[96]; snprintf(whole, sizeof(whole), "%s  %s", cap, fact);
             pxC = fit_px(U(9), xr - xl, whole);
-            draw_text(im, 1, pxC, xl, top + U(13), cap, col);
+            draw_text(im, 1, pxC, xl, top + U(13), cap, capcol);
             if (fact[0]) draw_text(im, 1, pxC, xr - text_w(pxC, fact), top + U(13), fact, fcol);
         }
     }
@@ -1001,7 +1002,12 @@ static void render_strip(Img* im, const OvlFull* f, float sc, int top)
     rear = lead - (n - 1) * gap;
     cart(im, cls, rear - 62 * u, gy, u);
     attach.x = rear - 12 * u; attach.y = gy - 7 * u; prev = attach;
-    for (int i = 0; i < n; ++i) hands[i] = puller(im, rear + i * gap, gy, s, col, C_BG, (moving ? h->phase : 0.0) + i * 0.7, moving ? stride : 0.3, moving ? lean : 0.05);
+    // the front `pulling` stickmen are the threads that took part (the same share of the drawn team as of the threads); the others walk upright, holding the rope
+    pulling = (int)((double)n * wk / threads + 0.5); if (pulling < 1) pulling = 1;
+    for (int i = 0; i < n; ++i) {
+        int pulls = i >= n - pulling;
+        hands[i] = puller(im, rear + i * gap, gy, s, pulls ? col : 0x96AACDu, C_BG, (moving ? h->phase : 0.0) + i * 0.7, moving ? stride : 0.3, moving && pulls ? lean : 0.05);
+    }
     for (int i = 0; i < n; ++i) { capsule(im, prev.x, prev.y, hands[i].x, hands[i].y, fmaxf(0.5f, 0.7f * u), 0xB9B9BEu); prev = hands[i]; }
     {   // what the picture is
         const char* note = "PULLERS = CPU THREADS, CARGO = PHYSICS WORK";

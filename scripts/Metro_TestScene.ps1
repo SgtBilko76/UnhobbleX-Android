@@ -5,10 +5,12 @@
 #   map:<name>   Last Light only: MetroLL.exe -map <name> loads that level directly at its start checkpoint (Metro 2033's retail build
 #                ignores -map: it stops on the logo screen, so 2033 offers only its benchmark).
 # Backed up first and restored (verified by hash) after the game closes:
-#   user.cfg     (LocalAppData\4A Games\...) r_fullscreen off, 1920 x 1080, ph_advanced_physX 1; the game rewrites it on exit.
+#   user.cfg     (LocalAppData\4A Games\...) display mode, Advanced PhysX and max graphics for fullscreen Last Light maps.
 #   saves        auto_save and the chapter *.player files: a level load autosaves over the player's Continue point.
-#   game folder  physx_par.txt ('0' = start in Off), par_window.txt (titled window at 20,20), par_bgactive.txt (background mode, below),
-#                frontline.mbcfg (2033 benchmark: 1 run, PhysX on).
+#   game folder  physx_par.txt (the start mode: '0' = Off, else the thread count; written for every run, since the player's own startup
+#                default may say Off), par_enhanced.txt (Last Light: start in Enhanced), par_window.txt (titled window at 20,20), par_bgactive.txt (background mode, below),
+#                frontline.mbcfg (2033 benchmark: 1 run, PhysX on), par_metro_take.txt (fire take, -ReplayTrack; loader/par_metro_take.c).
+# A fire take closes the game once the loader reports its replay window, and prints it as "[metro-replay-window] <first> <last> <frames>".
 # A "Previous launch was unsuccessful. Start in safe mode?" prompt (after a forced close) is answered No.
 # Background mode (default; -Foreground turns it off): the game opens behind the window in use without taking the focus, and keeps rendering
 # while another program is in front (Last Light otherwise stops rendering then, while its physics and benchmark clock run on). See loader/par_bg.c.
@@ -19,9 +21,12 @@ param(
     [string]$Route = 'benchmark',
     [ValidateRange(0, 3600)][int]$Seconds = 180,
     [ValidateSet('off', 'exact', 'enhanced')][string]$StartMode = 'exact',
+    [ValidateRange(2, 32)][int]$Threads = [Math]::Max(2, [Math]::Min(12, [Environment]::ProcessorCount)),   # the panel's default for both Metros (Installer.DefaultThreads)
     [switch]$Foreground,
     [switch]$DryRun,
-    [string]$RestoreOnly
+    [string]$RestoreOnly,
+    [ValidateSet('default','off','0.5x','2x','3x','4x')][string]$MetroSsaa = 'default',
+    [string]$ReplayTrack                       # Last Light levels: a fire take (scripts\takes\metroll_*.json) the loader plays with a controller only the game sees
 )
 $UxRoot=if((Split-Path $PSScriptRoot -Leaf) -eq 'scripts'){Split-Path $PSScriptRoot}else{$PSScriptRoot}   # repo root in the source tree; the extracted copy keeps everything flat
 $ErrorActionPreference = 'Stop'
@@ -248,7 +253,11 @@ function Test-StartupHandoff([bool]$hadWindow, [double]$elapsedSeconds) {
 }
 function Wait-Exit($p, [int]$ms, [switch]$ObserveGame) {
     $until = if($ms -lt 0){[DateTime]::MaxValue}else{(Get-Date).AddMilliseconds($ms)}
-    while ((Get-Date) -lt $until) { if (-not (Alive $p)) { return $true }; if ($ObserveGame) { Observe-GameWindow $p }; Start-Sleep -Milliseconds 250 }
+    while ((Get-Date) -lt $until) {
+        if (-not (Alive $p)) { return $true }
+        if ($ObserveGame) { Observe-GameWindow $p; if ($takeLines -and (Test-TakeOver)) { $script:takeOver = $true; return $false } }
+        Start-Sleep -Milliseconds 250
+    }
     return -not (Alive $p)
 }
 function Live([string]$name) { @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($name)) -ErrorAction SilentlyContinue | Where-Object { Alive $_ }) }
@@ -296,16 +305,61 @@ if ($Route -eq 'benchmark') {
     if ($is2033) { throw 'Metro 2033 ignores -map; only its benchmark is available as a test scene.' }
     $map = $Matches[1]
 } else { throw "Unsupported Metro route: $Route" }
+if ($MetroSsaa -ne 'default' -and -not $map) { throw 'SSAA levels are available for Metro: Last Light level scenes.' }
+$takeLines = $null; $takeSeconds = 0
+if ($ReplayTrack) {
+    if (-not $map) { throw 'Fire takes are available for Metro: Last Light level scenes.' }
+    $takeFile = Get-Item -LiteralPath $ReplayTrack
+    if ($takeFile.PSIsContainer -or $takeFile.Length -gt 16384) { throw 'Invalid Metro fire take file.' }
+    $take = Get-Content -LiteralPath $takeFile.FullName -Raw | ConvertFrom-Json
+    $isInt = { param($v) $v -is [int] -or $v -is [long] }
+    $durationMs = [int]([double]$take.duration * 1000)
+    if ($take.schema -ne 1 -or $take.kind -cne 'metro-fire-take' -or $take.map -cne "map:$map" -or -not (& $isInt $take.settle_ms) -or -not (& $isInt $take.measure_from_ms) -or $take.measure_from_ms -lt 0 -or $take.measure_from_ms -gt ($durationMs - 1000) -or
+        $take.settle_ms -lt 0 -or $take.settle_ms -gt 120000 -or $durationMs -lt 2000 -or $durationMs -gt 120000 -or
+        -not $take.segments -or $take.segments.Count -lt 1 -or $take.segments.Count -gt 256) { throw "Invalid Metro fire take for level $map." }
+    $buttons = @{ fire = 1; aim = 2; reload = 4; confirm = 8 }
+    $takeLines = @(('{0} {1} {2} {3}' -f $take.settle_ms, $durationMs, $take.segments.Count, $take.measure_from_ms))
+    $previous = 0
+    foreach ($segment in $take.segments) {
+        $press = 0; foreach ($name in @($segment.press | Where-Object { $null -ne $_ })) { if (-not $buttons.ContainsKey([string]$name)) { throw "Unknown fire take button: $name" }; $press = $press -bor $buttons[[string]$name] }
+        # look: the right stick as [x, y] from -1 to 1 (y below 0 looks down)
+        $look = @($segment.look | Where-Object { $null -ne $_ }); $rx = 0; $ry = 0
+        if ($look.Count) {
+            if ($look.Count -ne 2 -or @($look | Where-Object { $_ -isnot [int] -and $_ -isnot [long] -and $_ -isnot [double] -and $_ -isnot [decimal] }).Count -or
+                [Math]::Abs([double]$look[0]) -gt 1 -or [Math]::Abs([double]$look[1]) -gt 1) { throw 'Invalid Metro fire take look direction.' }
+            $rx = [int][Math]::Round([double]$look[0] * 32767); $ry = [int][Math]::Round([double]$look[1] * 32767)
+        }
+        if (-not (& $isInt $segment.from_ms) -or -not (& $isInt $segment.to_ms) -or $segment.from_ms -lt $previous -or
+            $segment.to_ms -le $segment.from_ms -or $segment.to_ms -gt $durationMs -or ($press -eq 0 -and $rx -eq 0 -and $ry -eq 0)) { throw 'Invalid Metro fire take segment.' }
+        $takeLines += ('{0} {1} {2} {3} {4}' -f $segment.from_ms, $segment.to_ms, $press, $rx, $ry); $previous = $segment.from_ms
+    }
+    $takeSeconds = [int][Math]::Ceiling(($take.settle_ms + $durationMs) / 1000.0)
+}
+# The loader's log is written while the game runs: read it shared.
+function Read-LoaderLog {
+    try { $fs = [IO.File]::Open((Join-Path $dir 'physx_loader.log'), 'Open', 'Read', 'ReadWrite, Delete'); try { (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() } } catch { '' }
+}
+function Test-TakeOver { $text = Read-LoaderLog; return $text -match 'par/metro/take: (replay window \d+ \d+ \d+|replay failed: )' }
 if ((Live $exeName).Count -or (Live $benchName).Count) { throw "Close $exeName before starting the test scene." }
 
-$gameFiles = @('physx_par.txt', 'par_enhanced.txt', 'par_window.txt', 'par_bgactive.txt', 'physx_loader.log') + $(if ($is2033 -and -not $map) { @('frontline.mbcfg') } else { @() })
-$targets = @($gameFiles | ForEach-Object { Join-Path $dir $_ }) + @(Cfg-Files)
+$maxMapGraphics = $map -and -not $display.Windowed
+$effectiveSsaa = if ($MetroSsaa -ne 'default') { $MetroSsaa } elseif ($maxMapGraphics) { '4x' }
+$gameFiles = @('physx_par.txt', 'par_enhanced.txt', 'par_window.txt', 'par_bgactive.txt', 'physx_loader.log', 'par_metro_take.txt') +$(if ($is2033 -and -not $map) { @('frontline.mbcfg') } else { @() })
+$cfgFiles = @(Cfg-Files)
+$targets = @($gameFiles | ForEach-Object { Join-Path $dir $_ }) + $cfgFiles
 foreach ($saveDir in Save-Dirs) { $targets += @(Get-ChildItem -LiteralPath $saveDir -File | Where-Object { $_.Name -ne 'steam_autocloud.vdf' } | ForEach-Object FullName) }
 if ($DryRun) {
     [pscustomobject]@{ Game = $Game; Directory = $dir; Route = $Route; Command = $(if ($map) { "$exeName -map $map" } else { "$benchName, $runButton" })
         Window = $display.Label
-        StartMode = $StartMode; Seconds = $Seconds; FilesBackedUpAndRestored = $targets.Count; SaveFolders = ((Save-Dirs) -join '; ') }
+        SSAA = $(if ($map -and -not $effectiveSsaa) { 'Saved setting' } else { $effectiveSsaa })
+        FireTake = $(if ($takeLines) { "$($take.segments.Count) segments, $takeSeconds s after loading" } else { $null })
+        StartMode = $StartMode; Threads = $(if ($StartMode -eq 'off') { 0 } else { $Threads }); Seconds = $Seconds; FilesBackedUpAndRestored = $targets.Count; SaveFolders = ((Save-Dirs) -join '; ') }
     exit 0
+}
+
+$profiles = @($cfgFiles | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+if ($effectiveSsaa -and $profiles.Count -eq 0) {
+    throw 'Metro: Last Light has no saved video profile. Start it normally and close it once, then launch the test scene again.'
 }
 
 $run = Join-Path $runRoot ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $Game)
@@ -323,15 +377,53 @@ $resultsDir = Join-Path $docs 'Benchmark'
 $before = @(Get-ChildItem -LiteralPath $resultsDir -Directory -ErrorAction SilentlyContinue | ForEach-Object Name)
 $proc = $null; $tool = $null
 try {
-    foreach ($cfg in Cfg-Files) {
-        if (-not (Test-Path -LiteralPath $cfg)) { continue }
-        $keep = Get-Content -LiteralPath $cfg | Where-Object { $_ -notmatch '^(r_fullscreen|r_res_hor|r_res_vert|ph_advanced_physX)\s' }
-        Set-Content -LiteralPath $cfg -Value ($keep + @($(if($display.Windowed){'r_fullscreen off'}else{'r_fullscreen on'}),("r_res_hor "+$display.Width),("r_res_vert "+$display.Height),'ph_advanced_physX 1')) -Encoding ascii
+    $settings = [ordered]@{
+        r_fullscreen = if ($display.Windowed) { 'off' } else { 'on' }
+        r_res_hor = $display.Width
+        r_res_vert = $display.Height
+        ph_advanced_physX = 1
     }
-    if ($StartMode -eq 'off') { Set-Content -LiteralPath (Join-Path $dir 'physx_par.txt') -Value '0' -Encoding ascii }
-    if ($StartMode -eq 'enhanced') { [IO.File]::WriteAllText((Join-Path $dir 'par_enhanced.txt'), '') }   # Last Light: the loader starts in Enhanced (mode 3)
+    if ($maxMapGraphics) {
+        # These are the original Last Light menu values.
+        $settings.r_api = 2
+        $settings.r_quality_level = 3
+        $settings.r_af_level = 1
+        $settings.r_blur_level = 1
+        $settings.r_enum_tess = 3
+        $settings.r_dx11_tess = 1
+        $settings.r_tess_ss = 2
+    }
+    if ($effectiveSsaa) {
+        # Write both the menu selection and the render scale saved by the original game.
+        $ssaaValues = @{ 'off' = @(10, '1.'); '0.5x' = @(5, '0.5'); '2x' = @(20, '2.'); '3x' = @(30, '3.'); '4x' = @(40, '4.') }
+        $ssaa = $ssaaValues[$effectiveSsaa]
+        $settings.r_enum_ssaa = $ssaa[0]
+        $settings.r_ssaa_auto = '0.'
+        $settings.r_supersample = $ssaa[1]
+    }
+    $overridePattern = '^\s*(?:' + ($settings.Keys -join '|') + ')(?:\s|$)'
+    $overrides = foreach ($key in $settings.Keys) { "$key $($settings[$key])" }
+    foreach ($cfg in $profiles) {
+        $keep = Get-Content -LiteralPath $cfg | Where-Object { $_ -notmatch $overridePattern }
+        Set-Content -LiteralPath $cfg -Value (@($keep) + @($overrides)) -Encoding ascii
+    }
+    if ($maxMapGraphics) {
+        Write-Output 'Fullscreen graphics preset applied to the temporary profile (DirectX 11, Very High, AF 16X, Very High tessellation, normal motion blur).'
+    }
+    if ($effectiveSsaa) { Write-Output "SSAA for this scene: $effectiveSsaa." }
+    # The start mode is written for every run. physx_par.txt is also the player's own startup default (the panel saves '0' when the hook was off,
+    # and a game that was never set up has none, which leaves the hook dormant), so keeping it would start an UnhobbleX run in Original PhysX.
+    # Both files were backed up above and are restored after the run.
+    Set-Content -LiteralPath (Join-Path $dir 'physx_par.txt') -Value $(if ($StartMode -eq 'off') { '0' } else { "$Threads" }) -Encoding ascii
+    $enhancedFile = Join-Path $dir 'par_enhanced.txt'
+    if ($StartMode -eq 'enhanced') { [IO.File]::WriteAllText($enhancedFile, '') }   # Last Light: the loader starts in Enhanced (mode 3)
+    else { [IO.File]::Delete($enhancedFile) }
+    $modeThreads = if ($StartMode -eq 'off') { '' } else { ", $Threads threads" }
     if($display.Windowed){Set-Content -LiteralPath (Join-Path $dir 'par_window.txt') -Value '20 20' -Encoding ascii}
     else{[IO.File]::Delete((Join-Path $dir 'par_window.txt'))}
+    $takePath = Join-Path $dir 'par_metro_take.txt'
+    if ($takeLines) { [IO.File]::WriteAllText($takePath, ($takeLines -join "`r`n") + "`r`n"); Write-Output "Fire take: $($take.title) ($($take.segments.Count) inputs from the chapter screen on; measured $([Math]::Round(($durationMs - $take.measure_from_ms) / 1000.0, 1)) s from $([Math]::Round($take.measure_from_ms / 1000.0, 1)) s)." }
+    else { [IO.File]::Delete($takePath) }
     $bgFile = Join-Path $dir 'par_bgactive.txt'
     if ($Foreground) { Remove-Item -LiteralPath $bgFile -ErrorAction SilentlyContinue } else { [IO.File]::WriteAllText($bgFile, '') }
     $where = if ($Foreground -or (Test-Path -LiteralPath (Join-Path $dir 'par_frontlaunch.txt'))) { 'window in front' } else { 'window in the background' }
@@ -344,9 +436,11 @@ try {
             Start-Sleep -Seconds 10
         }
     }
+    if ($takeLines) { [IO.File]::Delete((Join-Path $dir 'physx_loader.log')) }   # (backed up) an older log must not end the new take
+    $script:takeOver = $false
     if ($map) {
         $proc = Start-Process -FilePath $exe -ArgumentList '-map', $map -WorkingDirectory $dir -PassThru
-        Write-Output "Metro: Last Light started at level $map ($($display.Label), Advanced PhysX, mode $StartMode). $(if($Seconds){"Closes after $Seconds s."}else{'Auto-close off; close the game when finished.'})"
+        Write-Output "Metro: Last Light started at level $map ($($display.Label), Advanced PhysX, mode $StartMode$modeThreads). $(if($Seconds){"Closes after $Seconds s."}else{'Auto-close off; close the game when finished.'})"
     } else {
         $mbcfg = Join-Path $dir 'frontline.mbcfg'
         if ($is2033 -and (Test-Path -LiteralPath $mbcfg)) {
@@ -384,7 +478,7 @@ try {
         Write-Output "Benchmark tool started ('$runButton' pressed); waiting for the game..."
         for ($t = 0; $t -lt 240 -and -not $proc; $t++) { Start-Sleep -Milliseconds 500; $proc = @(Live $exeName) | Select-Object -First 1 }
         if (-not $proc) { throw 'The benchmark tool did not start the game.' }
-        Write-Output "Built-in benchmark running ($where, Advanced PhysX, mode $StartMode). $(if($Seconds){"Closes when the run ends or after $Seconds s."}else{'Auto-close off; the game can still exit when its built-in benchmark finishes.'})"
+        Write-Output "Built-in benchmark running ($where, Advanced PhysX, mode $StartMode$modeThreads). $(if($Seconds){"Closes when the run ends or after $Seconds s."}else{'Auto-close off; the game can still exit when its built-in benchmark finishes.'})"
     }
     $deadline = (Get-Date).AddSeconds($Seconds)
     while ($true) {
@@ -393,7 +487,7 @@ try {
         for ($t = 0; $t -lt 30; $t++) { Observe-GameWindow $proc; if ([MetroWin]::AnswerNo([uint32]$proc.Id)) { Write-Output 'Answered the safe-mode question with No.'; break }; if (-not (Alive $proc)) { break }; Start-Sleep -Milliseconds 500 }
         $waitMilliseconds=if($Seconds -eq 0){-1}else{[int][Math]::Max(0, ($deadline - (Get-Date)).TotalMilliseconds)}
         if (-not (Wait-Exit $proc $waitMilliseconds -ObserveGame)) {
-            Write-Output 'Time limit reached; closing the game.'
+            Write-Output $(if ($script:takeOver) { 'Fire take finished; closing the game.' } else { 'Time limit reached; closing the game.' })
             [void]$proc.CloseMainWindow()
             if (-not (Wait-Exit $proc 15000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue; [void](Wait-Exit $proc 10000) }
             break
@@ -426,4 +520,13 @@ try {
         }
     }
     if ($env:UNHOBBLEX_SCENE_CLEANUP_RECEIPT) { [IO.File]::WriteAllText($env:UNHOBBLEX_SCENE_CLEANUP_RECEIPT, 'complete') }
+}
+if ($takeLines) {
+    $runLog = Join-Path $run 'physx_loader.run.log'
+    $text = if (Test-Path -LiteralPath $runLog) { [IO.File]::ReadAllText($runLog) } else { '' }
+    $window = [regex]::Match($text, '(?m)par/metro/take: replay window (\d+ \d+ \d+)\s*$')
+    $failure = [regex]::Match($text, '(?m)par/metro/take: replay failed: ([^\r\n]+)')
+    if ($window.Success) { Write-Output ('[metro-replay-window] ' + $window.Groups[1].Value) }
+    elseif ($failure.Success) { throw "Fire take failed: $($failure.Groups[1].Value.Trim())" }
+    else { throw 'The fire take did not complete its replay window. See physx_loader.run.log in the backup folder.' }
 }

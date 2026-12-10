@@ -97,7 +97,8 @@ function Set-UnhobbleXIniFile([string]$Path,$Sections) {
 # needs (value - min), a bool one bit, a float 32, an int64 64 and a string its bytes up to the 0.  The tree (names, types, ranges) is
 # edit\tables\gameparams.bin: per node a 4-bit type, a 32-bit field, the name, then per type the range and default; folders end with type 8.
 # The values below are the options menu's highest: GlobalSettings 4 = Custom (0-3 are the presets), MSAA on (the game clamps it to 1),
-# anisotropic 16x, shadows and geometry High (2), ambient occlusion on, APEX PhysX High (2).  The edit is in place; nothing changes length.
+# anisotropic 16x, shadows and geometry High (2), ambient occlusion on, APEX PhysX High (2).  The edit is in place; nothing changes length, and the hash
+# at the end of the file is renewed.
 $UnhobbleXMafia2ProfileSource=@'
 using System;
 using System.Collections.Generic;
@@ -169,6 +170,7 @@ public static class UnhobbleXMafia2Profile {
         string headerName = Encoding.ASCII.GetString(data, 0x10, 32).TrimEnd('\0');
         Value pn;
         if (!values.TryGetValue("gameparams.ProfileName", out pn) || pn.Text != headerName) throw new InvalidDataException("profile.dat does not match gameparams.bin.");
+        bool signed = Signed(data);
         StringBuilder report = new StringBuilder(); bool changed = false;
         for (int i = 0; i < Names.Length; i++) {
             Value v;
@@ -178,8 +180,19 @@ public static class UnhobbleXMafia2Profile {
             report.Append(Names[i]).Append(' ').Append(v.Number).Append("->").Append(Highest[i]);
             if (v.Number != Highest[i]) { pb.Write(v.Pos, v.Bits, (ulong)(uint)(Highest[i] - v.Min)); changed = true; }
         }
+        if (changed && signed) BitConverter.GetBytes(Hash(data)).CopyTo(data, data.Length - 8);
         if (changed) File.WriteAllBytes(profile, data);
         return report.ToString();
+    }
+    // The file ends with a 4-byte hash of everything before it, then the hash's length (4).  The game reports the save as damaged and waits
+    // for the player to accept when the hash does not match, so an edit has to renew it.  The hash is h = h * 33 + byte from 5381, bytes signed.
+    static uint Hash(byte[] data) {
+        uint h = 5381;
+        for (int i = 0; i < data.Length - 8; i++) h = unchecked(h * 33 + (uint)(int)(sbyte)data[i]);
+        return h;
+    }
+    static bool Signed(byte[] data) {
+        return BitConverter.ToInt32(data, data.Length - 4) == 4 && BitConverter.ToUInt32(data, data.Length - 8) == Hash(data);
     }
 }
 '@
@@ -194,13 +207,18 @@ function Get-UnhobbleXDisplayHash([string]$Path) {
     $sha=[Security.Cryptography.SHA256]::Create();$stream=[IO.File]::OpenRead($Path)
     try{return [BitConverter]::ToString($sha.ComputeHash($stream))}finally{$stream.Dispose();$sha.Dispose()}
 }
+# The files a scene run changes beside the game's loader, and puts back afterwards.
+$UnhobbleXDisplayRunFiles=@('PhysXLoader.dll','par_window.txt','par_bgactive.txt','par_freemouse.txt','par_frontlaunch.txt')
+# Marks the run for the panel: a game it finds this file beside is a test scene or benchmark, so the panel does not save that game's mode and threads
+# as the player's startup default (MainForm.sceneSession). Never backed up: restoring always deletes it, so one left by a crashed run goes with the next.
+$UnhobbleXSceneRunMarker='unhobblex_scene_run.txt'
 function Start-UnhobbleXDisplayRun([string]$GameDirectory,[string]$Loader,$Display,[string]$BackupRoot) {
     $installedLoader=Join-Path $GameDirectory 'PhysXLoader.dll'
     $keepLoader=[IO.File]::Exists($installedLoader) -and [IO.File]::Exists($Loader) -and
         (Get-UnhobbleXDisplayHash $installedLoader) -eq (Get-UnhobbleXDisplayHash $Loader)
     # Check before creating a recovery run or changing any file. An exited game
     # can still have its DLL held by crash reporting or another process.
-    foreach($name in @('PhysXLoader.dll','par_window.txt','par_bgactive.txt','par_freemouse.txt','par_frontlaunch.txt')) {
+    foreach($name in $UnhobbleXDisplayRunFiles) {
         if($name -eq 'PhysXLoader.dll' -and $keepLoader){continue}
         $path=Join-Path $GameDirectory $name
         if([IO.File]::Exists($path)) {
@@ -212,7 +230,7 @@ function Start-UnhobbleXDisplayRun([string]$GameDirectory,[string]$Loader,$Displ
     $run=Join-Path $BackupRoot ([Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($run)
     $entries=@();$i=0
-    foreach($name in @('PhysXLoader.dll','par_window.txt','par_bgactive.txt','par_freemouse.txt','par_frontlaunch.txt')) {
+    foreach($name in $UnhobbleXDisplayRunFiles) {
         $path=Join-Path $GameDirectory $name;$exists=[IO.File]::Exists($path);$backup=Join-Path $run ([string]$i+'.bin');$i++
         if($exists){[IO.File]::Copy($path,$backup)}
         $entries+=@{name=$name;existed=$exists;backup=$backup;hash=$(if($exists){Get-UnhobbleXDisplayHash $backup}else{$null})}
@@ -222,6 +240,7 @@ function Start-UnhobbleXDisplayRun([string]$GameDirectory,[string]$Loader,$Displ
     Write-Host "Display backup: $run (recovery: FixPhysx_SceneLauncher.ps1 -RestoreDisplayRun '$run')"
     try {
         if(!$keepLoader){[IO.File]::Copy($Loader,$installedLoader,$true)}
+        [IO.File]::WriteAllText((Join-Path $GameDirectory $UnhobbleXSceneRunMarker),"A test scene or benchmark is running. UnhobbleX removes this file when the game closes.`r`n")
         foreach($name in @('par_window.txt','par_bgactive.txt','par_freemouse.txt','par_frontlaunch.txt')) {
             $path=Join-Path $GameDirectory $name
             if($Display.Windowed -and ($name -ne 'par_frontlaunch.txt' -or !$Display.BackgroundLaunch)){[IO.File]::WriteAllText($path,$(if($name -eq 'par_window.txt'){'20 20'}else{''}))}
@@ -252,6 +271,10 @@ function Restore-UnhobbleXDisplayRun($State) {
             } catch {if($attempt -ge 9){throw};Start-Sleep -Milliseconds 300}
         }
         if($entry.existed -and (Get-UnhobbleXDisplayHash $path) -ne $entry.hash){throw 'Display restoration hash mismatch.'}
+    }
+    $marker=Join-Path $State.game 'unhobblex_scene_run.txt'
+    for($attempt=0;[IO.File]::Exists($marker);$attempt++) {
+        try {[IO.File]::Delete($marker)} catch {if($attempt -ge 9){throw};Start-Sleep -Milliseconds 300}
     }
     [IO.File]::WriteAllText((Join-Path $State.run 'restored.txt'),'complete')
 }

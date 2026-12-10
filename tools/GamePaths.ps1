@@ -2,7 +2,7 @@
 # LibraryRoots allows deterministic tests without reading machine settings.
 function Find-UnhobbleXGameDirectory {
     param(
-        [Parameter(Mandatory=$true)][ValidateSet('BL2','Arkham','ME','Mafia2','Metro2033','MetroLL')][string]$Game,
+        [Parameter(Mandatory=$true)][ValidateSet('BL2','Arkham','ME','Mafia2','Mafia2Demo','Metro2033','MetroLL')][string]$Game,
         [string[]]$LibraryRoots
     )
     $definitions=@{
@@ -10,6 +10,7 @@ function Find-UnhobbleXGameDirectory {
         Arkham=@('Batman Arkham Asylum GOTY','Binaries','ShippingPC-BmGame.exe','35140')
         ME=@('mirrors edge','Binaries','MirrorsEdge.exe','17410')
         Mafia2=@('Mafia II','pc','mafia2.exe','50130')
+        Mafia2Demo=@('Mafia II - Public Demo','pc','mafia2.exe','50280')
         Metro2033=@('Metro 2033','','metro2033.exe','43110')
         MetroLL=@('Metro Last Light','','MetroLL.exe','43160')
     }
@@ -45,7 +46,14 @@ function Find-UnhobbleXGameDirectory {
     }
     foreach($library in $roots){$candidates.Add([IO.Path]::Combine($library,'steamapps\common',$definition[0],$definition[1]))}
     foreach($candidate in $candidates){
-        if([IO.File]::Exists([IO.Path]::Combine($candidate,$definition[2]))){return [IO.Path]::GetFullPath($candidate)}
+        $exe=[IO.FileInfo]::new([IO.Path]::Combine($candidate,$definition[2]))
+        if(!$exe.Exists){continue}
+        if($Game -in @('Mafia2','Mafia2Demo')){
+            $demo=$exe.Length -eq 24942232 -and (Get-FileHash -LiteralPath $exe.FullName).Hash -eq '735D0F17C85A45070F6D83B255C0DBEFAF670BD795D121427BBC633D69E226D9'
+            if($Game -eq 'Mafia2Demo' -and !$demo){continue}
+            if($Game -eq 'Mafia2' -and ($demo -or ($exe.Directory.Name -eq 'pc' -and $exe.Directory.Parent.Name -eq $definitions.Mafia2Demo[0]))){continue}
+        }
+        return [IO.Path]::GetFullPath($candidate)
     }
     throw 'Game not found. Supply -GameDirectory, or add its folder in the control panel.'
 }

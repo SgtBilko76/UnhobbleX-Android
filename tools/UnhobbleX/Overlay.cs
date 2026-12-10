@@ -174,7 +174,7 @@ namespace UnhobbleX
             switch (status & 0xFF)
             {
                 case OvlStatus.NoDxgi:
-                    v.Hint = "Not available: this Direct3D 10/11 game's back buffer cannot take the card (multisampled, a format other than 8-bit RGBA / BGRA, or not a Direct3D 10/11 device). The log has the reason.";
+                    v.Hint = "Overlay unavailable: the game's render target format or multisampling is incompatible with D3D10/11 overlay hooks. See physx_loader.log for technical details.";
                     return v;
                 case OvlStatus.NoFps:
                     v.Hint = "Not available: par_nofps.txt turns off the frame hooks the overlay needs. Delete that file and restart the game.";

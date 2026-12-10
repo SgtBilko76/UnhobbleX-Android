@@ -38,6 +38,7 @@ static Present9_t g_present9;
 static PresentDxgi_t g_presentdxgi;
 extern void mafia_benchmark_frame(void);
 extern void mafia_debris_poll(void);
+extern void par_metro_take_frame(void);              // par_metro_take.c: Last Light fire take (opt-in)
 
 // Explicit launcher opt-in, confined to Mafia Classic. A waitable timer yields
 // the CPU; no spin loop or system-wide timer-resolution change is needed.
@@ -78,6 +79,7 @@ static HRESULT STDMETHODCALLTYPE hook_present9(void* self, const RECT* a, const 
     int main_frame = par_ctl_frame((unsigned)(size_t)self);
     if (main_frame) {
         if (g_ctl->game == PC_GAME_MAFIA) mafia_benchmark_frame();
+        par_metro_take_frame();
         par_overlay_frame9();
         if (par_overlay_wanted()) {
             __try { par_overlay_draw9(self); }
@@ -100,26 +102,55 @@ static int g_win_on, g_win_x, g_win_y;
 static volatile LONG g_win_frames, g_win_done;
 extern int par_bg_on(void), par_bg_behind(void);                      // par_bg.c: background mode, and another program is in front
 
+// The restyle: SetWindowLongW and SetWindowPos on a window another thread owns wait for that thread to handle the messages they send.
+typedef struct WinJob { HWND w; UINT width, height; } WinJob;
+static void restyle_window(HWND w, UINT width, UINT height)
+{
+    if (!IsWindow(w)) return;
+    LONG style = (LONG)GetWindowLongW(w, GWL_STYLE);
+    style = (style & ~(WS_POPUP | WS_THICKFRAME | WS_MAXIMIZEBOX)) | WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
+    SetWindowLongW(w, GWL_STYLE, style);
+    SetWindowLongW(w, GWL_EXSTYLE, GetWindowLongW(w, GWL_EXSTYLE) & ~WS_EX_TOPMOST);
+    RECT r = { 0, 0, (LONG)width, (LONG)height };
+    AdjustWindowRectEx(&r, (DWORD)style, FALSE, (DWORD)GetWindowLongW(w, GWL_EXSTYLE));
+    int behind = par_bg_behind();                                       // background mode with another program in front: stay behind it, unfocused
+    SetWindowPos(w, behind ? HWND_BOTTOM : HWND_NOTOPMOST, g_win_x, g_win_y, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW | (behind ? SWP_NOACTIVATE : 0));
+    logf_("par/window: windowed %ux%u at %d,%d", width, height, g_win_x, g_win_y);
+}
+static DWORD WINAPI restyle_thread(LPVOID p)
+{
+    WinJob job = *(WinJob*)p; HeapFree(GetProcessHeap(), 0, p);
+    __try { restyle_window(job.w, job.width, job.height); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { logf_("par/window: exception %08lX - skipped", GetExceptionCode()); }
+    return 0;
+}
+
 static void force_windowed(IDXGISwapChain* sc)
 {
     DXGI_SWAP_CHAIN_DESC d;
     if (FAILED(IDXGISwapChain_GetDesc(sc, &d)) || !d.OutputWindow || !IsWindow(d.OutputWindow)) return;
-    DWORD wpid = 0; GetWindowThreadProcessId(d.OutputWindow, &wpid);
+    DWORD wpid = 0, wtid = GetWindowThreadProcessId(d.OutputWindow, &wpid);
     if (wpid != GetCurrentProcessId()) return;
     HWND w = d.OutputWindow;
     if (!d.Windowed) {
         HRESULT hr = IDXGISwapChain_SetFullscreenState(sc, FALSE, NULL);
         logf_("par/window: SetFullscreenState(FALSE) -> %08lX", (unsigned long)hr);
     }
-    LONG style = (LONG)GetWindowLongW(w, GWL_STYLE);
-    style = (style & ~(WS_POPUP | WS_THICKFRAME | WS_MAXIMIZEBOX)) | WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
-    SetWindowLongW(w, GWL_STYLE, style);
-    SetWindowLongW(w, GWL_EXSTYLE, GetWindowLongW(w, GWL_EXSTYLE) & ~WS_EX_TOPMOST);
-    RECT r = { 0, 0, (LONG)d.BufferDesc.Width, (LONG)d.BufferDesc.Height };
-    AdjustWindowRectEx(&r, (DWORD)style, FALSE, (DWORD)GetWindowLongW(w, GWL_EXSTYLE));
-    int behind = par_bg_behind();                                       // background mode with another program in front: stay behind it, unfocused
-    SetWindowPos(w, behind ? HWND_BOTTOM : HWND_NOTOPMOST, g_win_x, g_win_y, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW | (behind ? SWP_NOACTIVATE : 0));
-    logf_("par/window: windowed %ux%u at %d,%d", d.BufferDesc.Width, d.BufferDesc.Height, g_win_x, g_win_y);
+    // Presenting from a thread that does not own the window (Metro: Last Light draws its loading screen on its own thread while the window's thread
+    // loads the level and later waits for it): restyling here would wait for the window's thread, which waits for this one - the game hung for good
+    // (Not responding, 2026-11-19).  A short-lived thread does the waiting instead, and the game carries on.
+    if (wtid != GetCurrentThreadId()) {
+        WinJob* job = (WinJob*)HeapAlloc(GetProcessHeap(), 0, sizeof(WinJob));
+        if (job) {
+            job->w = w; job->width = d.BufferDesc.Width; job->height = d.BufferDesc.Height;
+            HANDLE h = CreateThread(NULL, 64 * 1024, restyle_thread, job, 0, NULL);
+            if (h) { CloseHandle(h); logf_("par/window: presenting thread does not own the window; restyled from a helper thread"); return; }
+            HeapFree(GetProcessHeap(), 0, job);
+        }
+        logf_("par/window: helper thread unavailable - skipped (the window's thread is not the presenting one)");
+        return;
+    }
+    restyle_window(w, d.BufferDesc.Width, d.BufferDesc.Height);
 }
 
 // Background mode (par_bgactive.txt, par_bg.c): a window behind other windows can be reported as occluded, and a game that checks stops rendering
@@ -142,6 +173,7 @@ static HRESULT STDMETHODCALLTYPE hook_presentdxgi(void* self, UINT sync, UINT fl
         return bg_present_result(g_presentdxgi(self, sync, flags));
     }
     if (par_ctl_frame((unsigned)(size_t)self)) {                              // a frame of the game's main window: the optional overlay is written into the back buffer right before the real Present
+        par_metro_take_frame();
         __try {
             unsigned st = par_overlay_status();
             if (st == PC_OVL_NO_DXGI || st == PC_OVL_NO_HOOK) {                   // ruled out (a back buffer that cannot take the card; or the Direct3D 9 hook failed and nothing says yet that

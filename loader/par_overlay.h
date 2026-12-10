@@ -171,7 +171,8 @@ float ovl_detail_reveal(unsigned elapsed_ms, int open);
 unsigned ovl_detail_elapsed(float reveal, int open);
 
 // ---- the full card (OVL_MODE_FULL): the simple card, the mode's info (the popup's lines, always open) and three small displays below it: the stickmen strip (a short version of the
-// panel's hobble meter: the cargo is the physics load, one stickman per thread, how hard they run comes from the frame rate), a bar per logical processor and the last physics steps.
+// panel's hobble meter: the cargo is the physics load, one stickman per thread, how fast they go comes from the frame rate and how hard they strain from the physics share of
+// the frame), a bar per logical processor and the last physics steps.
 // The background thread renders it like the simple card; only the strip moves, so the loader re-renders it at 10 frames a second and samples the numbers at the usual interval.
 #define OVL_STEP_PAR   1            // ParCtl.hist flags (PC_FLAG_*): the step ran in parallel
 #define OVL_STEP_SMALL 2            // too little work, ran serially
@@ -187,6 +188,7 @@ typedef struct OvlHaul {
     double phase, scroll;           // run cycle (radians), ground scroll (designed pixels)
     double pos;                     // 0..1 across the strip: where the team is (the frame rate)
     double team;                    // stickmen shown, eases towards the thread count
+    double strain;                  // 0 relaxed .. 1 at the limit, from the physics share of the frame (60% = flat out): the lean and colour
 } OvlHaul;
 // fps <= 0: no frames yet (the team stands still).  load_ms: PhysX work per frame as one thread would do it, share: the part of each frame the physics takes (0..1), both < 0 when unknown.
 void ovl_haul_step(OvlHaul* h, double dt, double fps, double load_ms, double share, int threads);
@@ -202,6 +204,7 @@ typedef struct OvlFull {
     const float* step_ms; const unsigned char* step_flags; int step_n;   // the last physics steps, oldest first (OVL_STEP_*)
     const OvlHaul* haul;            // NULL: the strip shows nothing moving
     int threads;                    // stickmen wanted (1 when the hook is off)
+    int workers;                    // of them, the threads that took part in the recent steps (the rest hold the rope without pulling); 0 = all of them
     double load_ms;                 // as for ovl_haul_step (the caption names the cargo)
     const OvlSceneStat* scene; int scene_n;   // optional SCENE block under the step chart (the mini-game fills it from its physics state); NULL / 0: no block, the card is as before
     double step_hz;                 // the step rate the chart's dashed budget line stands for (the mini-game's changes with its load); 0 = 60

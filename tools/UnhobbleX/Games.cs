@@ -37,6 +37,7 @@ namespace UnhobbleX
     public class GameInfo
     {
         public GameDef Def; public string Dir; public bool Steam;
+        public string Store;                        // where the copy came from: Installer.Steam, Gog, Epic, or null when unknown (a disc, a demo installer)
         public LoaderState State; public bool HasBackup, Running;
         public bool CoreOk, RuntimeMissing; public string CoreText = "";
         public bool SetupIncomplete;
@@ -55,11 +56,14 @@ namespace UnhobbleX
         {
             new GameDef { Name = "Borderlands 2", SteamDir = "Borderlands 2", Tail = @"Binaries\Win32", Exe = "Borderlands2.exe", AppId = 49520, LocalCore = true,
                           Effects = "liquids, goo and debris", Hint = "Video settings → PhysX Effects: Medium or High" },
-            new GameDef { Name = "Metro 2033", SteamDir = "Metro 2033", Tail = "", Exe = "metro2033.exe", AppId = 43110, Bundled = @"install\PhysX_10.02.22_9.10.0222_SystemSoftware.exe",
+            // The Steam build has no PhysXLoader.dll of its own: it uses the one NVIDIA's PhysX System Software installs, and a Steam verify does not add one.
+            new GameDef { Name = "Metro 2033", SteamDir = "Metro 2033", Tail = "", Exe = "metro2033.exe", AppId = 43110, SystemLoader = true, Bundled = @"install\PhysX_10.02.22_9.10.0222_SystemSoftware.exe",
                           Effects = "debris and particles", Hint = "Options → Advanced PhysX: on" },
             new GameDef { Name = "Metro: Last Light", SteamDir = "Metro Last Light", Tail = "", Exe = "MetroLL.exe", AppId = 43160, LocalCore = true, Cloth = true,
                           Effects = "debris, particles and cloth", Hint = "Options → Advanced PhysX: on" },
             new GameDef { Name = "Mafia II", SteamDir = "Mafia II", Tail = "pc", Exe = "mafia2.exe", AppId = 50130, Cloth = true, Bundled = @"..\3rd\PhysX_9.10.0513_SystemSoftware.msi",
+                          Effects = "debris, particles and cloth", EffectsPartial = "debris and particles", Hint = "Options → Display → APEX PhysX: Medium or High" },
+            new GameDef { Name = "Mafia II Public Demo", SteamDir = "Mafia II - Public Demo", Tail = "pc", Exe = "mafia2.exe", AppId = 50280, Cloth = true, Bundled = @"..\3rd\PhysX_9.10.0513_SystemSoftware.msi",
                           Effects = "debris, particles and cloth", EffectsPartial = "debris and particles", Hint = "Options → Display → APEX PhysX: Medium or High" },
             new GameDef { Name = "Batman: Arkham Asylum GOTY", SteamDir = "Batman Arkham Asylum GOTY", Tail = "Binaries", Exe = "ShippingPC-BmGame.exe", AppId = 35140, SystemLoader = true, RuntimeVersion = "2.8.1", Cloth = true, Bundled = @"..\redist\PhysX_9.08.14_9.09.0814_SystemSoftware.exe",
                           Effects = "debris, particles and cloth", EffectsPartial = "debris and particles", Hint = "Options → Graphics → PhysX: Normal or High" },
@@ -190,6 +194,32 @@ namespace UnhobbleX
             }
             return libs;
         }
+        public const string SteamStore = "Steam", GogStore = "GOG", EpicStore = "Epic";
+        // Which store installed the copy in `dir`, judged from the folder itself, so a folder chosen with Browse gets the same answer as discovery.
+        // Steam only when the folder is in a library Steam lists and has the game's app manifest: Steam can then launch and verify it.
+        // GOG installs leave goggame-<id>.info in the game's root, Epic installs a .egstore folder.
+        public static string StoreOf(GameDef d, string dir, List<string> steamLibraries)
+        {
+            try
+            {
+                string root = dir.TrimEnd('\\');
+                if (d.Tail.Length > 0 && root.EndsWith("\\" + d.Tail, StringComparison.OrdinalIgnoreCase)) root = root.Substring(0, root.Length - d.Tail.Length - 1);
+                var common = Directory.GetParent(root); var steamapps = common != null ? common.Parent : null; var library = steamapps != null ? steamapps.Parent : null;
+                if (d.AppId != 0 && library != null && string.Equals(common.Name, "common", StringComparison.OrdinalIgnoreCase) && string.Equals(steamapps.Name, "steamapps", StringComparison.OrdinalIgnoreCase)
+                    && File.Exists(Path.Combine(steamapps.FullName, "appmanifest_" + d.AppId + ".acf"))
+                    && steamLibraries.Exists(l => string.Equals(l.TrimEnd('\\'), library.FullName.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)))
+                    return SteamStore;
+                if (Directory.GetFiles(root, "goggame-*.info").Length > 0) return GogStore;
+                if (Directory.Exists(Path.Combine(root, ".egstore"))) return EpicStore;
+            }
+            catch (Exception) { }
+            return null;
+        }
+        static GameInfo Located(GameDef d, string dir, List<string> steamLibraries)
+        {
+            string store = StoreOf(d, dir, steamLibraries);
+            return new GameInfo { Def = d, Dir = dir, Store = store, Steam = store == SteamStore };
+        }
         static void AddUnique(List<string> l, string p)
         {
             p = p.TrimEnd('\\');
@@ -213,7 +243,19 @@ namespace UnhobbleX
 
         static bool IsGameDir(GameDef d, string dir)
         {
-            try { return (d.SystemLoader || File.Exists(Path.Combine(dir, "PhysXLoader.dll"))) && File.Exists(Path.Combine(dir, d.Exe)); } catch (Exception) { return false; }
+            try
+            {
+                string exe = Path.Combine(dir, d.Exe);
+                if (!File.Exists(exe) || (!d.SystemLoader && !File.Exists(Path.Combine(dir, "PhysXLoader.dll")))) return false;
+                if (d.AppId != 50130 && d.AppId != 50280) return true;
+                bool demo = new FileInfo(exe).Length == 24942232 && Crc32(exe) == 0x9CFF890Bu;
+                if (d.AppId == 50280) return demo;
+                string exeDir = Path.GetDirectoryName(Path.GetFullPath(exe));
+                string root = Path.GetFileName(Path.GetDirectoryName(exeDir));
+                return !demo && !(string.Equals(Path.GetFileName(exeDir), "pc", StringComparison.OrdinalIgnoreCase) &&
+                                  string.Equals(root, "Mafia II - Public Demo", StringComparison.OrdinalIgnoreCase));
+            }
+            catch (Exception) { return false; }
         }
 
         // A folder the user picked: the game folder itself, or the folder that holds the exe.
@@ -222,7 +264,7 @@ namespace UnhobbleX
             folder = folder.TrimEnd('\\');
             foreach (var d in Defs)
                 foreach (var c in new[] { folder, d.Tail.Length > 0 ? Path.Combine(folder, d.Tail) : folder })
-                    if (IsGameDir(d, c)) return Inspect(new GameInfo { Def = d, Dir = c });
+                    if (IsGameDir(d, c)) return Inspect(Located(d, c, SteamLibraries()));
             return null;
         }
 
@@ -290,10 +332,10 @@ namespace UnhobbleX
                 if (d.AppId != 0) foreach (var lib in libs)
                 {
                     string dir = Path.Combine(lib, @"steamapps\common", d.SteamDir, d.Tail).TrimEnd('\\');
-                    if (IsGameDir(d, dir)) { g = new GameInfo { Def = d, Dir = dir, Steam = true }; break; }
+                    if (IsGameDir(d, dir)) { g = new GameInfo { Def = d, Dir = dir, Steam = true, Store = SteamStore }; break; }
                 }
-                if (g == null) foreach (var c in custom) if (IsGameDir(d, c)) { g = new GameInfo { Def = d, Dir = c }; break; }
-                if (g == null) { string dir = FirstGameDir(d, other); if (dir != null) g = new GameInfo { Def = d, Dir = dir }; }
+                if (g == null) foreach (var c in custom) if (IsGameDir(d, c)) { g = Located(d, c, libs); break; }
+                if (g == null) { string dir = FirstGameDir(d, other); if (dir != null) g = Located(d, dir, libs); }
                 res.Add(g != null ? Inspect(g) : new GameInfo { Def = d, State = LoaderState.Missing });
             }
             return res;
@@ -350,7 +392,7 @@ namespace UnhobbleX
             try { var ps = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(g.Def.Exe)); g.Running = false; foreach (var p in ps) { try { if (p.Threads.Count > 0) g.Running = true; } catch (Exception) { g.Running = true; } p.Dispose(); } } catch (Exception) { g.Running = false; }
             CheckCore(g);
             g.Partial = g.CoreOk && (g.CoreText.Contains("single-threaded") || g.CoreText.Contains("partly supported"));
-            g.Effects = PhysXEffects(g.Def);
+            g.Effects = PhysXEffects(g);
             ReadWorking(g);
             return g;
         }
@@ -413,7 +455,7 @@ namespace UnhobbleX
         }
 
         // The graphics card the NVIDIA PhysX setting names: physxGpuId's second byte is its PCI bus, matched against the display adapters' LocationInformation
-        // ("...;(bus,device,function)").  Null for CPU, Auto-select, or no match.  RTX 50-series cards (no 32-bit CUDA) cannot run these games' GPU PhysX.
+        // ("...;(bus,device,function)").  Null for CPU, Auto-select, or no match.  RTX 50-series cards (no 32-bit CUDA) run GPU PhysX only for the games on NVIDIA's list (GpuPhysXSupport in Modes.cs).
         public static string PhysXGpuName()
         {
             try
@@ -440,7 +482,6 @@ namespace UnhobbleX
             catch (Exception) { }
             return null;
         }
-        public static bool LacksGpuPhysX(string gpuName) { return gpuName != null && Regex.IsMatch(gpuName, @"RTX\s*50[0-9]0"); }
 
         public static void OpenNvidiaControlPanel()
         {
@@ -450,9 +491,10 @@ namespace UnhobbleX
         }
 
         // ---------------------------------------------------------------- the game's own PhysX effects setting
-        // Text configs only: Borderlands 2 and Arkham Asylum (UE3 ini, PhysXLevel 0 = off), both Metros (user.cfg, ph_advanced_physX). The games write them on
-        // exit, so they are changed only while the game is closed; the first change keeps a copy as <file>.unhobblex.bak. Mafia II keeps its settings in a
-        // binary file: only the hint there.
+        // Borderlands 2 and both Arkhams (UE3 ini, PhysXLevel 0 = off), Mirror's Edge (TdEngine.ini: the options menu's PhysX switch is SystemSettings
+        // PhysXEnhanced=True/False), both Metros (user.cfg, ph_advanced_physX) and Mafia II (the APEX PhysX option in its binary profile.dat, 0 = off; see
+        // Mafia2Profile.cs; the Public Demo writes the same profile, and its schema has the same layout). The games write them on exit, so they are
+        // changed only while the game is closed; the first change keeps a copy as <file>.unhobblex.bak.
         static List<string> SettingFiles(GameDef d)
         {
             var l = new List<string>();
@@ -465,21 +507,53 @@ namespace UnhobbleX
                     foreach (var n in new[] { "UserEngine.ini", "BmEngine.ini" }) l.Add(Path.Combine(docs, @"WB Games\Batman Arkham City GOTY\BmGame\Config\" + n));
                 else if (d.Exe == "metro2033.exe") l.Add(Path.Combine(local, @"4A Games\Metro 2033\user.cfg"));
                 else if (d.Exe == "MetroLL.exe") { string root = Path.Combine(local, @"4A Games\Metro LL"); if (Directory.Exists(root)) foreach (var sub in Directory.GetDirectories(root)) l.Add(Path.Combine(sub, "user.cfg")); }
+                else if (d.Exe == "MirrorsEdge.exe") l.Add(Path.Combine(docs, @"EA Games\Mirror's Edge\TdGame\Config\TdEngine.ini"));
+                else if (Mafia2(d))                     // one profile per Steam account, newest first: the one the game used last
+                {
+                    string saves = Path.Combine(local, @"2K Games\Mafia II\Saves");
+                    if (Directory.Exists(saves)) l.AddRange(Directory.GetFiles(saves, "profile.dat", SearchOption.AllDirectories));
+                    l.Sort((a, b) => File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a)));
+                }
             }
             catch (Exception) { }
             return l.FindAll(File.Exists);
         }
+        // Whether the panel can read this game's PhysX effects setting at all, once the game has written it.
+        public static bool ReadsEffects(GameDef d)
+        {
+            return d.Exe == "Borderlands2.exe" || d.Exe == "ShippingPC-BmGame.exe" || d.Exe == "BatmanAC.exe" || d.Exe == "metro2033.exe" || d.Exe == "MetroLL.exe"
+                || d.Exe == "MirrorsEdge.exe" || Mafia2(d);
+        }
+        static bool Mafia2(GameDef d) { return d.AppId == 50130 || d.AppId == 50280; }
 
         static string IniSection(GameDef d) { return d.Exe == "Borderlands2.exe" ? "SystemSettings" : "Engine.Engine"; }
-
-        public static int PhysXEffects(GameDef d)
+        const string BoolPattern = "True|False";
+        // Mafia II's option schema, edit\tables\gameparams.bin, is beside the pc folder the game runs from.
+        static string Mafia2Schema(string dir)
         {
+            if (string.IsNullOrEmpty(dir)) return null;
+            foreach (var root in new[] { dir, Path.GetDirectoryName(dir) })
+                if (!string.IsNullOrEmpty(root) && File.Exists(Path.Combine(root, @"edit\tables\gameparams.bin"))) return Path.Combine(root, @"edit\tables\gameparams.bin");
+            return null;
+        }
+
+        public static int PhysXEffects(GameInfo g)
+        {
+            var d = g.Def; var files = SettingFiles(d);
+            if (Mafia2(d))
+            {
+                string schema = Mafia2Schema(g.Dir);
+                if (schema == null || files.Count == 0) return -1;
+                try { return Mafia2Profile.Read(files[0], schema, "ApexPhysx") > 0 ? 1 : 0; }
+                catch (Exception) { return -1; }
+            }
             int result = -1;
-            foreach (var f in SettingFiles(d))
+            foreach (var f in files)
                 try
                 {
                     Encoding enc; string text = ReadText(f, out enc);
-                    int v = f.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase) ? CfgValue(text, "ph_advanced_physX") : IniValue(text, IniSection(d), "PhysXLevel");
+                    int v = f.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase) ? CfgValue(text, "ph_advanced_physX")
+                        : d.Exe == "MirrorsEdge.exe" ? IniBool(text, "SystemSettings", "PhysXEnhanced") : IniValue(text, IniSection(d), "PhysXLevel");
                     if (v == 0 || (v < 0 && f.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase))) return 0;    // a Metro config without the line: the game's default, off
                     if (v > 0) result = 1;
                 }
@@ -487,14 +561,27 @@ namespace UnhobbleX
             return result;
         }
 
-        public static void TurnOnPhysXEffects(GameDef d)
+        public static void TurnOnPhysXEffects(GameInfo g)
         {
+            var d = g.Def;
             EnsureClosed(d);
+            if (Mafia2(d))
+            {
+                var profiles = SettingFiles(d); string schema = Mafia2Schema(g.Dir);
+                if (profiles.Count == 0) return;
+                if (schema == null) throw new FileNotFoundException(d.Name + ": edit\\tables\\gameparams.bin is missing, so its settings can't be changed here. In the game: " + d.Hint + ".");
+                if (Mafia2Profile.Read(profiles[0], schema, "ApexPhysx") > 0) return;
+                string kept = profiles[0] + ".unhobblex.bak"; if (!File.Exists(kept)) File.Copy(profiles[0], kept);
+                Mafia2Profile.Set(profiles[0], schema, "ApexPhysx", 2);
+                return;
+            }
             foreach (var f in SettingFiles(d))
             {
                 Encoding enc; string text = ReadText(f, out enc);
-                bool cfg = f.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase);
-                string next = cfg ? CfgSet(text, "ph_advanced_physX", "1") : IniValue(text, IniSection(d), "PhysXLevel") > 0 ? text : IniSet(text, IniSection(d), "PhysXLevel", "2");
+                bool cfg = f.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase), me = d.Exe == "MirrorsEdge.exe";
+                string next = cfg ? CfgSet(text, "ph_advanced_physX", "1")
+                    : me ? (IniBool(text, "SystemSettings", "PhysXEnhanced") > 0 ? text : IniSet(text, "SystemSettings", "PhysXEnhanced", "True", BoolPattern))
+                    : IniValue(text, IniSection(d), "PhysXLevel") > 0 ? text : IniSet(text, IniSection(d), "PhysXLevel", "2");
                 if (next == text) continue;
                 string bak = f + ".unhobblex.bak"; if (!File.Exists(bak)) File.Copy(f, bak);
                 WriteText(f, next, enc);
@@ -522,7 +609,7 @@ namespace UnhobbleX
             var pre = enc.GetPreamble(); var body = enc.GetBytes(text);
             using (var f = new FileStream(path, FileMode.Create, FileAccess.Write)) { f.Write(pre, 0, pre.Length); f.Write(body, 0, body.Length); }
         }
-        static Match IniKey(string text, string section, string key, out int bodyStart)
+        static Match IniKey(string text, string section, string key, out int bodyStart, string value = @"\d+")
         {
             bodyStart = -1;
             var h = Regex.Match(text, @"(?im)^\[" + Regex.Escape(section) + @"\][ \t]*\r?$");
@@ -530,7 +617,7 @@ namespace UnhobbleX
             bodyStart = h.Index + h.Length;
             var next = Regex.Match(text.Substring(bodyStart), @"(?m)^\[");
             string body = next.Success ? text.Substring(bodyStart, next.Index) : text.Substring(bodyStart);
-            var m = Regex.Match(body, @"(?im)^" + Regex.Escape(key) + @"[ \t]*=[ \t]*(\d+)");
+            var m = Regex.Match(body, @"(?im)^" + Regex.Escape(key) + @"[ \t]*=[ \t]*(" + value + ")");
             return m;
         }
         static int IniValue(string text, string section, string key)
@@ -538,9 +625,15 @@ namespace UnhobbleX
             int start; var m = IniKey(text, section, key, out start);
             int v; return m.Success && int.TryParse(m.Groups[1].Value, out v) ? v : -1;
         }
-        static string IniSet(string text, string section, string key, string value)
+        // True = 1, False = 0, missing = -1.
+        static int IniBool(string text, string section, string key)
         {
-            int start; var m = IniKey(text, section, key, out start);
+            int start; var m = IniKey(text, section, key, out start, BoolPattern);
+            return !m.Success ? -1 : string.Equals(m.Groups[1].Value, "True", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        }
+        static string IniSet(string text, string section, string key, string value, string pattern = @"\d+")
+        {
+            int start; var m = IniKey(text, section, key, out start, pattern);
             if (start < 0) return text;
             if (m.Success) { int at = start + m.Groups[1].Index; return text.Substring(0, at) + value + text.Substring(at + m.Groups[1].Length); }
             string nl = text.Contains("\r\n") ? "\r\n" : "\n";
@@ -590,8 +683,8 @@ namespace UnhobbleX
                     }
                     if (g.Def.Exe == "BatmanAC.exe")
                     {
-                        if (new FileInfo(local).Length == CoreArkhamCity && Crc32(local) == CoreArkhamCityCrc) { g.CoreOk = true; g.CoreText = "Verified PhysX build: particle collision threaded."; }
-                        else g.CoreText = "This Arkham City PhysX build is not one UnhobbleX knows: it will change nothing." + Found(local);
+                        if (new FileInfo(local).Length == CoreArkhamCity && Crc32(local) == CoreArkhamCityCrc) { g.CoreOk = true; g.CoreText = "Verified PhysX build: particle collision, SPH and cloth threading. UnhobbleX+ offers an experimental smoke and cloth preview."; }
+                        else g.CoreText = "Unrecognized PhysXCore.dll build. UnhobbleX will leave this game untouched." + Found(local);
                         return;
                     }
                     if (new FileInfo(local).Length == CoreBl2 && Crc32(local) == CoreBl2Crc) { g.CoreOk = true; g.CoreText = "PhysX build supported."; }
@@ -645,7 +738,7 @@ namespace UnhobbleX
                 }
                 if (len == Core283Old) { g.CoreOk = true; g.CoreText = g.Def.Cloth ? "PhysX build supported: particles and cloth." : "PhysX build supported."; }
                 else if (len == Core283New) { g.CoreOk = true; g.CoreText = g.Def.Cloth ? "PhysX build supported: particles (cloth stays single-threaded on this build)." : "PhysX build supported."; }
-                else if (len == Core283Metro && Crc32(core) == Core283MetroCrc) { g.CoreOk = true; g.CoreText = g.Def.Cloth ? "PhysX 2.8.3.31 supported: particles (cloth stays single-threaded on this build)." : "PhysX 2.8.3.31 (the one that comes with Metro 2033) supported. Simulator checks passed; in-game validation pending."; }
+                else if (len == Core283Metro && Crc32(core) == Core283MetroCrc) { g.CoreOk = true; g.CoreText = g.Def.Cloth ? "PhysX 2.8.3.31 supported: particles (cloth stays single-threaded on this build)." : "PhysX 2.8.3.31 (the one that comes with Metro 2033) supported. Simulator checks passed, and the built-in benchmark runs on it with UnhobbleX working."; }
                 else g.CoreText = "The installed PhysX 2.8.3 runtime is a build UnhobbleX does not know: it will change nothing." + Found(core);
             }
             catch (Exception ex) { g.CoreText = "Could not check the PhysX build: " + ex.Message; }
@@ -782,8 +875,19 @@ namespace UnhobbleX
                 if (!g.Def.SystemLoader) throw new FileNotFoundException("The game's PhysXLoader.dll is missing.", g.LoaderPath);
                 if (Backup(g) == null) File.WriteAllText(Path.Combine(g.Dir, AddedLoaderMarker), "Original installation used the system loader; Remove deletes only UnhobbleX's local loader.\r\n");
             }
-            else if (g.State == LoaderState.Original && Backup(g) == null)
-                File.Copy(g.LoaderPath, Path.Combine(g.Dir, "PhysXLoader.dll.orig")); // never overwrites an existing backup
+            else if (g.State == LoaderState.Original)
+            {
+                string kept = Backup(g);
+                if (kept == null) File.Copy(g.LoaderPath, Path.Combine(g.Dir, "PhysXLoader.dll.orig"));
+                else if (!Same(File.ReadAllBytes(kept), File.ReadAllBytes(g.LoaderPath)))
+                {
+                    // The game's own loader is not the one saved earlier (the game was updated, or its files were replaced after UnhobbleX was set up): the file
+                    // in place now is the one Remove has to put back. The earlier copy stays beside it once as <backup>.previous.
+                    string previous = kept + ".previous";
+                    if (!File.Exists(previous)) File.Copy(kept, previous);
+                    File.Copy(g.LoaderPath, kept, true);
+                }
+            }
             WriteLoader(g.LoaderPath, ours);
             string par = Path.Combine(g.Dir, "physx_par.txt");
             if (!File.Exists(par)) File.WriteAllText(par, DefaultThreads(g.Def).ToString());   // keep the user's own startup default
@@ -792,17 +896,21 @@ namespace UnhobbleX
             Inspect(g);
         }
 
-        public static void Remove(GameInfo g)
+        // withoutOriginal: the user chose "Remove anyway" for a game whose original loader was never kept. Our loader is deleted and the game
+        // has no PhysXLoader.dll until Steam verifies its files or it is reinstalled; the panel tells the user so.
+        public static void Remove(GameInfo g, bool withoutOriginal = false)
         {
             Inspect(g);
             if (g.Running) throw new InvalidOperationException(g.Def.Name + " is running. Close the game first.");
-            if (g.State == LoaderState.Original) return;
-            string from = Backup(g);
-            if (from != null) File.Copy(from, g.LoaderPath, true);
-            else if (AddedLoader(g)) File.Delete(g.LoaderPath); // Inspect confirmed this is our loader
-            else throw new NoBackupException("There is no backup of the game's original PhysXLoader.dll in this folder.");
+            if (g.State != LoaderState.Original)       // otherwise the game's own loader is already back (Steam Verify, a reinstall): only our other files are left
+            {
+                string from = Backup(g);
+                if (from != null) File.Copy(from, g.LoaderPath, true);
+                else if (AddedLoader(g) || withoutOriginal) File.Delete(g.LoaderPath); // Inspect confirmed this is our loader
+                else throw new NoBackupException("There is no backup of the game's original PhysXLoader.dll in this folder.");
+            }
             if (AddedLoader(g)) File.Delete(Path.Combine(g.Dir, AddedLoaderMarker));
-            foreach (var n in new[] { "physx_par.txt", "physx_processor.txt", "physx_loader.log", "unhobblex_working.txt" }) { string p = Path.Combine(g.Dir, n); if (File.Exists(p)) File.Delete(p); }
+            foreach (var n in new[] { "physx_par.txt", "physx_processor.txt", "physx_loader.log", "unhobblex_working.txt", MainForm.SceneRunMarker }) { string p = Path.Combine(g.Dir, n); if (File.Exists(p)) File.Delete(p); }
             string pin = Path.Combine(g.Dir, PinnedDir); if (Directory.Exists(pin)) Directory.Delete(pin, true);   // only our own loader looks there
             Inspect(g);
         }
@@ -826,7 +934,7 @@ namespace UnhobbleX
             finally {System.Threading.SynchronizationContext.SetSynchronizationContext(previous);}
         }
         public static void Invalidate() {System.Threading.Interlocked.Increment(ref generation);}
-        static GameInfo Copy(GameInfo g) {return new GameInfo {Def=g.Def,Dir=g.Dir,Steam=g.Steam,State=g.State,HasBackup=g.HasBackup,Running=g.Running,CoreOk=g.CoreOk,RuntimeMissing=g.RuntimeMissing,CoreText=g.CoreText,Partial=g.Partial,Effects=g.Effects,Working=g.Working,LastRunNoWork=g.LastRunNoWork};}
+        static GameInfo Copy(GameInfo g) {return new GameInfo {Def=g.Def,Dir=g.Dir,Steam=g.Steam,Store=g.Store,State=g.State,HasBackup=g.HasBackup,Running=g.Running,CoreOk=g.CoreOk,RuntimeMissing=g.RuntimeMissing,SetupIncomplete=g.SetupIncomplete,CoreText=g.CoreText,Partial=g.Partial,Effects=g.Effects,Working=g.Working,LastRunNoWork=g.LastRunNoWork};}
         public static Snapshot Read(bool force)
         {
             lock(gate) {
@@ -845,15 +953,219 @@ namespace UnhobbleX
             if(a.Count!=b.Count)return false;
             for(int i=0;i<a.Count;++i) {
                 var x=a[i];var y=b[i];
-                if(x.Def!=y.Def || x.Dir!=y.Dir || x.Steam!=y.Steam || x.State!=y.State || x.HasBackup!=y.HasBackup || x.Running!=y.Running || x.CoreOk!=y.CoreOk || x.RuntimeMissing!=y.RuntimeMissing || x.CoreText!=y.CoreText || x.Effects!=y.Effects || x.Working!=y.Working || x.LastRunNoWork!=y.LastRunNoWork)return false;
+                if(x.Def!=y.Def || x.Dir!=y.Dir || x.Steam!=y.Steam || x.Store!=y.Store || x.State!=y.State || x.HasBackup!=y.HasBackup || x.Running!=y.Running || x.CoreOk!=y.CoreOk || x.RuntimeMissing!=y.RuntimeMissing || x.SetupIncomplete!=y.SetupIncomplete || x.CoreText!=y.CoreText || x.Effects!=y.Effects || x.Working!=y.Working || x.LastRunNoWork!=y.LastRunNoWork)return false;
             }
             return true;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------ progress
+    // Shown at the top of "Your games" while it changes game files: what it is doing, a bar, and for more than one game a list with each
+    // game's state (done, working, waiting, failed). It paints itself, so it stays readable while the rest of the page is disabled, and a
+    // timer turns the spinner and sweeps the bar so a step that takes a few seconds still looks alive.
+    sealed class ProgressCard : Control
+    {
+        public enum StepState { Waiting, Working, Done, Failed }
+        public sealed class Step { public string Verb, Name; public StepState State; }
+        public string Title = "", Detail = "", Note = "";
+        public List<Step> Steps = new List<Step>();
+        public Font TitleFont, TextFont, SmallFont;
+        public bool Active { get; private set; }
+        readonly Timer timer = new Timer { Interval = 40 };
+        int phase;
+        float s = 1f;
+        static readonly Color Back = Color.FromArgb(246, 248, 251), Border = Color.FromArgb(222, 227, 234), Track = Color.FromArgb(226, 230, 236),
+                              Fill = Color.FromArgb(30, 132, 73), Accent = Color.FromArgb(40, 100, 180), Ink = Color.FromArgb(28, 34, 44),
+                              Dim = Color.FromArgb(105, 112, 124), Bad = Color.FromArgb(190, 40, 40);
+        const TextFormatFlags Line = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
+
+        public ProgressCard()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Selectable, false); TabStop = false; Visible = false;
+            AccessibleRole = AccessibleRole.ProgressBar;
+            timer.Tick += delegate { phase++; Invalidate(); };
+        }
+        public void Begin(string title, string detail, string note, List<Step> steps)
+        {
+            Title = title ?? ""; Detail = detail ?? ""; Note = note ?? ""; Steps = steps ?? new List<Step>(); phase = 0;
+            Active = true; Visible = true; timer.Start(); Changed();
+        }
+        public void End() { timer.Stop(); Active = false; Visible = false; }
+        public void Set(int index, StepState state) { if (index >= 0 && index < Steps.Count) { Steps[index].State = state; Changed(); } }
+        public void SetDetail(string detail) { Detail = detail ?? ""; Changed(); }
+        void Changed() { AccessibleName = Title; AccessibleDescription = Current() + (Steps.Count > 1 ? " (" + Count() + ")" : ""); Invalidate(); }
+
+        public int Finished { get { return Steps.FindAll(x => x.State == StepState.Done || x.State == StepState.Failed).Count; } }
+        // The line under the bar: the game being worked on, or what the whole operation does.
+        public string Current()
+        {
+            var working = Steps.Find(x => x.State == StepState.Working);
+            return working != null && Steps.Count > 1 ? working.Verb + " " + working.Name + " …" : Detail;
+        }
+        string Count()
+        {
+            int failed = Steps.FindAll(x => x.State == StepState.Failed).Count;
+            return Finished + " of " + Steps.Count + (failed > 0 ? " · " + failed + " failed" : "");
+        }
+
+        int P(float v) { return (int)Math.Round(v * s); }
+        public int Measure(int width) { using (var g = CreateGraphics()) { s = g.DpiX / 96f; return Lay(null, width); } }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics; g.Clear(Back);
+            using (var pen = new Pen(Border)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            if (TitleFont == null) return;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            Lay(g, Width);
+        }
+        protected override void Dispose(bool disposing) { if (disposing) timer.Dispose(); base.Dispose(disposing); }
+
+        // Lays the card out for `width` and, given a Graphics, paints it; returns the height. One walk for both keeps them in step.
+        int Lay(Graphics g, int width)
+        {
+            if (TitleFont == null) return 0;
+            int pad = P(16), inner = Math.Max(P(80), width - 2 * pad), y = pad;
+            // title line: spinner, title, and "3 of 9 done" on the right
+            int titleH = Math.Max(P(22), TextRenderer.MeasureText("Ag", TitleFont).Height), spin = P(18);
+            string count = Steps.Count > 1 ? Count() : "";
+            int countW = count.Length > 0 ? TextRenderer.MeasureText(count, TextFont).Width + P(4) : 0;
+            if (g != null)
+            {
+                Spinner(g, new Rectangle(pad, y + (titleH - spin) / 2, spin, spin), P(2.5f));
+                TextRenderer.DrawText(g, Title, TitleFont, new Rectangle(pad + spin + P(10), y, inner - spin - P(10) - countW - P(8), titleH), Ink, Line);
+                if (countW > 0) TextRenderer.DrawText(g, count, TextFont, new Rectangle(pad + inner - countW, y, countW, titleH), Dim, Line | TextFormatFlags.Right);
+            }
+            y += titleH + P(10);
+            // the bar: done games filled in, the current one's share swept; one step sweeps the whole bar
+            int barH = P(8);
+            if (g != null) Bar(g, new Rectangle(pad, y, inner, barH));
+            y += barH + P(10);
+            int textH = TextRenderer.MeasureText("Ag", TextFont).Height;
+            if (g != null) TextRenderer.DrawText(g, Current(), TextFont, new Rectangle(pad, y, inner, textH), Ink, Line);
+            y += textH;
+            if (Steps.Count > 1)
+            {
+                y += P(10);
+                int widest = 0; foreach (var step in Steps) widest = Math.Max(widest, TextRenderer.MeasureText(step.Name, TextFont).Width);
+                int cellW = Math.Min(inner, Math.Max(P(180), widest + P(36))), cols = Math.Max(1, inner / cellW), cellH = Math.Max(P(24), textH + P(4));
+                cellW = inner / cols;
+                for (int i = 0; i < Steps.Count; i++)
+                {
+                    int cx = pad + (i % cols) * cellW, cy = y + (i / cols) * cellH;
+                    if (g != null) Cell(g, Steps[i], new Rectangle(cx, cy, cellW - P(8), cellH));
+                }
+                y += ((Steps.Count + cols - 1) / cols) * cellH;
+            }
+            if (Note.Length > 0)
+            {
+                y += P(8);
+                int noteH = TextRenderer.MeasureText(Note, SmallFont, new Size(inner, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Height;
+                if (g != null) TextRenderer.DrawText(g, Note, SmallFont, new Rectangle(pad, y, inner, noteH), Dim, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                y += noteH;
+            }
+            return y + pad;
+        }
+        void Spinner(Graphics g, Rectangle r, float thickness)
+        {
+            using (var track = new Pen(Track, thickness)) g.DrawEllipse(track, r);
+            using (var arc = new Pen(Accent, thickness) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round })
+                g.DrawArc(arc, r, (phase * 14) % 360, 100);
+        }
+        static System.Drawing.Drawing2D.GraphicsPath Pill(RectangleF r)
+        {
+            var path = new System.Drawing.Drawing2D.GraphicsPath(); float d = Math.Min(r.Height, r.Width);
+            if (d <= 0) return path;
+            path.AddArc(r.X, r.Y, d, d, 90, 180); path.AddArc(r.Right - d, r.Y, d, d, 270, 180); path.CloseFigure();
+            return path;
+        }
+        void Bar(Graphics g, Rectangle r)
+        {
+            using (var path = Pill(r)) using (var track = new SolidBrush(Track)) g.FillPath(track, path);
+            int total = Math.Max(1, Steps.Count);
+            float done = Steps.Count > 1 ? r.Width * Finished / (float)total : 0, slot = Steps.Count > 1 ? r.Width / (float)total : r.Width;
+            if (done > 0) using (var path = Pill(new RectangleF(r.X, r.Y, Math.Max(done, r.Height), r.Height))) using (var fill = new SolidBrush(Fill)) g.FillPath(fill, path);
+            if (Finished >= total && Steps.Count > 1) return;
+            // a soft band that runs through the current step's share of the bar
+            float band = Math.Max(P(36), slot * 0.4f), travel = slot + band, at = (phase % 40) / 40f * travel - band;     // one pass every 1.6 s
+            var state = g.Save();
+            using (var clip = Pill(r)) g.SetClip(clip);
+            g.IntersectClip(new RectangleF(r.X + done, r.Y, slot, r.Height));
+            using (var sweep = new SolidBrush(Color.FromArgb(150, Fill))) g.FillRectangle(sweep, r.X + done + at, r.Y, band, r.Height);
+            g.Restore(state);
+        }
+        void Cell(Graphics g, Step step, Rectangle r)
+        {
+            int mark = P(14), my = r.Y + (r.Height - mark) / 2;
+            var markRect = new Rectangle(r.X + P(1), my, mark, mark);
+            Color text = Ink;
+            switch (step.State)
+            {
+                case StepState.Working: Spinner(g, markRect, P(2f)); break;
+                case StepState.Waiting: using (var pen = new Pen(Color.FromArgb(176, 184, 196), P(1.5f))) g.DrawEllipse(pen, markRect); text = Dim; break;
+                case StepState.Done:
+                    using (var brush = new SolidBrush(Fill)) g.FillEllipse(brush, markRect);
+                    using (var pen = new Pen(Color.White, P(1.8f)) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round, LineJoin = System.Drawing.Drawing2D.LineJoin.Round })
+                        g.DrawLines(pen, new[] { new PointF(markRect.X + mark * 0.28f, markRect.Y + mark * 0.52f), new PointF(markRect.X + mark * 0.44f, markRect.Y + mark * 0.68f), new PointF(markRect.X + mark * 0.73f, markRect.Y + mark * 0.35f) });
+                    break;
+                case StepState.Failed:
+                    using (var brush = new SolidBrush(Bad)) g.FillEllipse(brush, markRect);
+                    using (var pen = new Pen(Color.White, P(1.8f)) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round })
+                    {
+                        float a = mark * 0.32f, b = mark * 0.68f;
+                        g.DrawLine(pen, markRect.X + a, markRect.Y + a, markRect.X + b, markRect.Y + b); g.DrawLine(pen, markRect.X + b, markRect.Y + a, markRect.X + a, markRect.Y + b);
+                    }
+                    text = Bad; break;
+            }
+            TextRenderer.DrawText(g, step.Name, TextFont, new Rectangle(r.X + mark + P(10), r.Y, Math.Max(0, r.Width - mark - P(10)), r.Height), text, Line);
         }
     }
 
     // ------------------------------------------------------------------------------------------------ embedded page
     // "Your games": one row per game UnhobbleX is set up in (status in plain words, Play, a ••• menu), a banner for supported games found but not set up yet,
     // one button that sets up / updates everything at once, and a banner for checking the NVIDIA CPU/GPU selection.
+    // A small on/off switch with a label, used for the power user view.
+    sealed class ViewSwitch : Control
+    {
+        public bool On;
+        public event EventHandler Toggled;
+        float scale = 1f; bool hot;
+        public ViewSwitch(string label)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            TabStop = true; Cursor = Cursors.Hand; Font = new Font("Segoe UI", 9.5f); Text = label;
+            AccessibleRole = AccessibleRole.CheckButton; AccessibleName = Text;
+        }
+        public int Measure()
+        {
+            using (var g = CreateGraphics()) scale = g.DpiX / 96f;
+            return (int)(44 * scale) + TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width + (int)(6 * scale);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics; g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; g.Clear(Parent != null ? Parent.BackColor : Color.White);
+            int tw = (int)(34 * scale), th = (int)(18 * scale), ty = (Height - th) / 2;
+            using (var path = new System.Drawing.Drawing2D.GraphicsPath())
+            {
+                path.AddArc(0, ty, th, th, 90, 180); path.AddArc(tw - th, ty, th, th, 270, 180); path.CloseFigure();
+                using (var fill = new SolidBrush(On ? Color.FromArgb(40, 100, 180) : Color.FromArgb(176, 184, 196))) g.FillPath(fill, path);
+            }
+            int knob = th - (int)(4 * scale), kx = On ? tw - knob - (int)(2 * scale) : (int)(2 * scale);
+            g.FillEllipse(Brushes.White, kx, ty + (int)(2 * scale), knob, knob);
+            var textArea = new Rectangle(tw + (int)(10 * scale), 0, Width - tw - (int)(10 * scale), Height);
+            TextRenderer.DrawText(g, Text, Font, textArea, hot || Focused ? Color.FromArgb(28, 34, 44) : Color.FromArgb(70, 80, 94), TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            if (Focused) ControlPaint.DrawFocusRectangle(g, new Rectangle(0, 0, Width, Height));
+        }
+        protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hot = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnClick(EventArgs e) { base.OnClick(e); Flip(); }
+        protected override bool IsInputKey(Keys key) { return key == Keys.Space || base.IsInputKey(key); }
+        protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { e.Handled = true; Flip(); } base.OnKeyDown(e); }
+        void Flip() { On = !On; Invalidate(); if (Toggled != null) Toggled(this, EventArgs.Empty); }
+    }
+
     class GamesView : UserControl
     {
         sealed class BufferedPanel : Panel
@@ -881,12 +1193,19 @@ namespace UnhobbleX
         OperationRequest activeOperation;
         public bool IsBusy { get { return operationBusy; } }
         public event EventHandler OperationStateChanged;
+        readonly ProgressCard progress = new ProgressCard();
+        sealed class StepReport { public int Index; public ProgressCard.StepState State; }
+        static void Report(BackgroundWorker worker, int index, ProgressCard.StepState state) { worker.ReportProgress(0, new StepReport { Index = index, State = state }); }
         sealed class OperationRequest
         {
             public GameInfo Game;
             public Action<BackgroundWorker, OperationRequest> Run;
+            public string Title, Detail, Note;         // the progress card: what is being done, the line under its bar, and a reminder
+            public List<ProgressCard.Step> Steps;      // one per game; the worker reports each one's state (Report)
             public string Message;
             public Color Color;
+            public List<GameInfo> NoBackup;   // Remove all: games whose original loader is not kept here; offered a repair when it finishes
+            public Action Done;               // runs on the UI thread after a successful operation's message
         }
         sealed class ScanRequest { public bool Force; public GameInfo[] Extra; }
         readonly Dictionary<string, Bitmap> icons = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
@@ -900,6 +1219,7 @@ namespace UnhobbleX
             BackColor = Color.White; ForeColor = Ink; AutoScroll = true; DoubleBuffered = true;
             using (var g = CreateGraphics()) s = g.DpiX / 96f;
             Controls.Add(content);
+            progress.TitleFont = nameFont; progress.TextFont = statusFont; progress.SmallFont = smallFont;
             statusPopupTimer.Tick += delegate { HideStatusHelp(); };
             VisibleChanged += delegate { if (!Visible) HideStatusHelp(); };
             operation.DoWork += delegate(object sender, DoWorkEventArgs e) {
@@ -907,15 +1227,22 @@ namespace UnhobbleX
                 request.Run(operation, request); e.Result = request;
             };
             operation.ProgressChanged += delegate(object sender, ProgressChangedEventArgs e) {
-                if (!closing) Say((string)e.UserState, Dim);
+                if (closing) return;
+                var step = e.UserState as StepReport;
+                if (step != null) progress.Set(step.Index, step.State);
+                else if (e.UserState is string) progress.SetDetail((string)e.UserState);
             };
             operation.RunWorkerCompleted += delegate(object sender, RunWorkerCompletedEventArgs e) {
                 if (closing || IsDisposed) return;
                 var request = activeOperation; activeOperation = null;
+                progress.End();
                 SetOperationBusy(false);
+                Build();     // the card's place closes before any question below is asked
                 if (e.Error != null) OperationError(e.Error, request.Game);
                 else {
                     Say(request.Message, request.Color);
+                    if (request.NoBackup != null && request.NoBackup.Count > 0) OfferOriginalRepair(request.NoBackup);
+                    if (request.Done != null) request.Done();
                 }
                 GameDiscovery.Invalidate(); Reload(true);
             };
@@ -924,7 +1251,7 @@ namespace UnhobbleX
                 var snapshot = GameDiscovery.Read(request.Force);
                 foreach (var added in request.Extra) for (int i = 0; i < snapshot.Games.Count; ++i)
                     if (snapshot.Games[i].Def == added.Def && snapshot.Games[i].Dir == null)
-                        snapshot.Games[i] = Installer.Inspect(new GameInfo { Def = added.Def, Dir = added.Dir, Steam = added.Steam });
+                        snapshot.Games[i] = Installer.Inspect(new GameInfo { Def = added.Def, Dir = added.Dir, Steam = added.Steam, Store = added.Store });
                 e.Result = snapshot;
             };
             discovery.RunWorkerCompleted += delegate(object sender, RunWorkerCompletedEventArgs e) {
@@ -964,6 +1291,10 @@ namespace UnhobbleX
             resizeLayout = new ResizeLayoutScheduler(this, Build);
             Resize += delegate {
                 if (building) return;
+                // A drag defers the real layout. Until it runs, keep the content panel no wider than the window: otherwise it overflows,
+                // a horizontal scrollbar flashes in, and the page looks shifted and clipped.
+                int fit = PanelLayout.ContentWidth(this);
+                if (content.Width > fit) { content.Width = fit; if (HorizontalScroll.Visible) AdjustFormScrollbars(AutoScroll); }
                 resizeLayout.Request();
             };
             Build(); Reload();
@@ -1001,16 +1332,16 @@ namespace UnhobbleX
         static RowInfo Describe(GameInfo g)
         {
             var r = new RowInfo();
-            string faster = "Faster: " + Effects(g);
             if (g.Running) { r.Kind = Kind.Running; r.Status = "Running"; r.Color = Dim; r.Glyph = "•"; r.Line = "Close the game to change its setup."; return r; }
-            if (!g.CoreOk) { r.Kind = Kind.NoSpeedUp; r.Status = "Won't speed up"; r.Color = Bad; r.Glyph = "×"; r.Line = FirstSentence(g.CoreText); return r; }
-            if (g.SetupIncomplete) { r.Kind = Kind.Update; r.Status = "Setup incomplete"; r.Color = Warn; r.Glyph = "!"; r.Line = "Mirror's Edge is missing UnhobbleX setup files. Choose Repair to retry setup."; return r; }
-            if (g.State == LoaderState.Outdated) { r.Kind = Kind.Update; r.Status = "UnhobbleX update"; r.Color = Warn; r.Glyph = "!"; r.Line = "Installed files differ from this panel's bundled files."; return r; }
-            if (Fixable(g)) { r.Kind = Kind.Attention; r.Status = "PhysX effects are off"; r.Color = Warn; r.Glyph = "!"; r.Line = "Turn them on so there is something to speed up."; r.FixEffects = true; return r; }
-            if (g.Working != null) { r.Kind = Kind.Working; r.Status = "Working"; r.Color = Good; r.Glyph = "✓"; r.Line = faster + " · confirmed " + g.Working; return r; }
-            r.Kind = Kind.Ready; r.Status = "Ready to play"; r.Color = Good; r.Glyph = "✓";
+            if (!g.CoreOk) { r.Kind = Kind.NoSpeedUp; r.Status = "Unsupported Build"; r.Color = Bad; r.Glyph = "×"; r.Line = FirstSentence(g.CoreText); return r; }
+            if (g.SetupIncomplete) { r.Kind = Kind.Update; r.Status = "Setup incomplete"; r.Color = Warn; r.Glyph = "!"; r.Line = "Some UnhobbleX files are missing from this game. Choose Repair to try again."; return r; }
+            // A newer version is not a fault, so it gets the calm information colour and not the warning colour.
+            if (g.State == LoaderState.Outdated) { r.Kind = Kind.Update; r.Status = "Update available"; r.Color = Info; r.Glyph = "↑"; r.Line = "Installed loader is out of date. Click Update to install latest version."; return r; }
+            if (Fixable(g)) { r.Kind = Kind.Attention; r.Status = "Game effects are off"; r.Color = Warn; r.Glyph = "!"; r.Line = "Enable PhysX in the game's video settings to use multithreading."; r.FixEffects = true; return r; }
+            if (g.Working != null) { r.Kind = Kind.Working; r.Status = "Working"; r.Color = Good; r.Glyph = "✓"; r.Line = "Confirmed in a previous run on " + g.Working + "."; return r; }
+            r.Kind = Kind.Ready; r.Status = "Ready"; r.Color = Good; r.Glyph = "✓";
             r.Line = g.Def.AppId == 17410 ? "UnhobbleX and UnhobbleX+ accelerate particle collisions. UnhobbleX Max adds action effects and flight."
-                   : g.Def.AppId == 49520 ? "UnhobbleX accelerates particle collision; UnhobbleX+ adds liquids and sparks; UnhobbleX Max adds flight." : "";
+                   : g.Def.AppId == 49520 ? "UnhobbleX accelerates particle collision; UnhobbleX+ runs goo more cheaply; UnhobbleX Max adds maximum particles and flight." : "";
             return r;
         }
         static string FirstSentence(string t) { int i = t.IndexOf(". "); return i > 0 ? t.Substring(0, i + 1) : t; }
@@ -1038,12 +1369,12 @@ namespace UnhobbleX
         {
             switch (info.Status)
             {
-                case "Ready to play": return "UnhobbleX is installed and ready. Start the game normally; Live monitor will connect automatically.";
-                case "Working": return "Parallel physics was recorded in a previous run" + (g.Working != null ? " on " + g.Working : "") + ". Open Live monitor to see current FPS and physics activity.";
-                case "PhysX effects are off": return "Extra PhysX effects are switched off. Close the game and choose Turn effects on, or enable PhysX in the game's graphics settings.";
-                case "UnhobbleX update": return "This game's UnhobbleX files need updating to the version bundled with this panel. Close the game and choose Update or Set up & update all. After updating, choose Play to start the game.";
-                case "Won't speed up": return "The game's PhysX runtime is missing or unsupported. Open Details from the three-dot menu to see the detected build and what to change.";
-                case "Running": return "Watch the game in Live monitor. Close it before updating, removing UnhobbleX or changing its settings files.";
+                case "Ready": return "Nothing to do. Start the game as usual and Live monitor connects on its own.";
+                case "Working": return "UnhobbleX was seen working in a previous run" + (g.Working != null ? " on " + g.Working : "") + ". Open Live monitor to see how the game is running now.";
+                case "Game effects are off": return "The game's extra PhysX effects are switched off, so there is little to show. Close the game and choose Turn effects on, or turn PhysX on in the game's graphics settings.";
+                case "Update available": return "A newer version of UnhobbleX is available for this game. Close the game and choose Update. Your original files stay backed up.";
+                case "Unsupported Build": return "The game's PhysX files are missing or not supported. Choose Details to see what was found and what to change.";
+                case "Running": return "You can watch the game in Live monitor. Close it before updating, removing UnhobbleX or changing its settings.";
                 default: return info.Line;
             }
         }
@@ -1158,12 +1489,18 @@ namespace UnhobbleX
         // icons, fonts and handlers, including across the narrow-layout breakpoint.
         readonly Panel rows = new BufferedPanel();
         readonly List<GameRow> rowViews = new List<GameRow>();
-        Panel header, gpuBanner, checkBanner, foundBanner, footer;
-        Label heading, summary, gpuTitle, gpuText, checkTitle, checkText, resultLabel, foundTitle, foundText, emptyLabel, footerNote;
-        Button btnAll, btnGpu, btnFound;
+        Panel header, checkBanner, foundBanner, footer;
+        PhysXChip gpuChip; Label gpuNote;
+        ViewSwitch powerSwitch;
+        Label heading, summary, checkTitle, checkText, resultLabel, foundTitle, foundText, emptyLabel, footerNote;
+        Button btnAll, btnFound, btnRemoveAll;
         LinkLabel btnAdd, btnRefresh;
         List<GameInfo> batch = new List<GameInfo>();
         string renderedKey;
+        // Rows show plain words by default; a row's Details button opens its explanation, location, effects and actions.
+        // The "Power user view" switch turns the list into a dense one: folder, effects and every action visible on each row.
+        bool power;
+        readonly HashSet<string> expandedRows = new HashSet<string>();
         sealed class GameRow
         {
             public string Key;
@@ -1173,7 +1510,14 @@ namespace UnhobbleX
             public string IconKey;
             public Button Play, More;
             public LinkLabel Fix;
+            public bool Expanded;
+            public Label About, LocCap, EffCap, SeenCap, Seen, WhyCap, Why;
+            public List<Button> Actions = new List<Button>();
+            public bool StyledPower;
+            public string SupportDetail, SupportPower;
+            public Color SupportColor;
         }
+        static string Cap(string s) { return string.IsNullOrEmpty(s) ? s : char.ToUpper(s[0]) + s.Substring(1); }
 
         // The steps that stay outside the panel, listed only while one of them is open.  The NVIDIA GPU case has its own banner with a button.
         List<string> Checklist()
@@ -1182,17 +1526,19 @@ namespace UnhobbleX
             var present = games.FindAll(g => g.Dir != null);
             if (present.Count == 0) return l;
             if (hasNvidia && onGpu == null)
-                l.Add("•  Could not read NVIDIA Control Panel's PhysX processor. Make sure it is set to CPU (Configure Surround, PhysX).");
+                l.Add("•  Couldn't tell whether PhysX runs on your processor or your graphics card. Open NVIDIA Control Panel, then Configure Surround, PhysX, and check it.");
             // one line per game; the same in-game hint is not repeated (Metro 2033 and Last Light share one)
             foreach (var g in present.FindAll(g => g.RuntimeMissing))
-                l.Add("✗  " + DisplayName(g.Def) + ": NVIDIA PhysX System Software is missing. Use ••• → Get PhysX… on its row, install it, then press Check again.");
+                l.Add("✗  " + DisplayName(g.Def) + " needs NVIDIA PhysX System Software. Open its Details, choose Get PhysX, install it, then press Rescan Games.");
             var setUp = present.FindAll(g => g.State != LoaderState.Original);
             foreach (var g in setUp.FindAll(g => g.Effects == 0))
-                l.Add("✗  " + DisplayName(g.Def) + ": PhysX effects are off" + (g.Def.Hint != null ? " (" + g.Def.Hint + ")" : "") + ". Set up & update turns them on where it can.");
-            var unknown = setUp.FindAll(g => g.Effects == -1 && g.Def.Hint != null);
+                l.Add("✗  " + DisplayName(g.Def) + ": game effects are off" + (g.Def.Hint != null ? " (" + g.Def.Hint + ")" : "") + ". Update and fix turns them on where it can.");
+            // Only games whose setting the panel can read once the game has written it (starting the game once does that). A game it can't read at all
+            // would stay on this list for good; its Details names the setting instead.
+            var unknown = setUp.FindAll(g => g.Effects == -1 && g.Def.Hint != null && Installer.ReadsEffects(g.Def));
             if (unknown.Count > 0)
             {
-                l.Add("•  The effects setting could not be read yet. Start each game once, close it and press Check again, or check it in the game:");
+                l.Add("•  We couldn't read the effects setting yet. Start each game once, close it, and press Rescan Games. Or check it in the game:");
                 var seen = new List<string>();
                 foreach (var g in unknown)
                 {
@@ -1244,7 +1590,7 @@ namespace UnhobbleX
                     rebuilt=true;
                     HideStatusHelp();
                     renderedKey = key;
-                    content.Controls.Remove(rows);
+                    content.Controls.Remove(rows); content.Controls.Remove(progress);
                     while (content.Controls.Count > 0) { var c = content.Controls[0]; content.Controls.Remove(c); c.Dispose(); }
                     while (rows.Controls.Count > 0) { var c = rows.Controls[0]; rows.Controls.Remove(c); c.Dispose(); }
                     rowViews.Clear();
@@ -1256,40 +1602,52 @@ namespace UnhobbleX
                     // shows and records performance; the banner says so and opens the setting.
                     bool gpuSetting = hasNvidia && onGpu == true;
                     int ready = setUp.FindAll(g => { var k = Describe(g).Kind; return k == Kind.Ready || k == Kind.Working; }).Count;
+                    int needStep = setUp.FindAll(g => { var k = Describe(g).Kind; return k == Kind.Attention || k == Kind.NoSpeedUp || g.SetupIncomplete; }).Count;
+                    int newer = setUp.FindAll(g => Describe(g).Kind == Kind.Update && !g.SetupIncomplete).Count;
                     batch = new List<GameInfo>(updates);
                     if (setUp.Count == 0) batch.AddRange(found.FindAll(g => g.CoreOk && !g.Running));
                     foreach (var g in effectsOff) if (!batch.Contains(g)) batch.Add(g);
 
-                    header = new BufferedPanel(); content.Controls.Add(header);
+                    header = new BufferedPanel(); content.Controls.Add(header); content.Controls.Add(progress);
                     heading = Text_(header, "Your games", 0, 0, 360, 44, Ink, titleFont);
-                    string sub = !scanned ? "Looking for your games…" : setUp.Count == 0 ? (found.Count == 0 ? "No supported games found yet" : found.Count + " supported games found")
-                        : setUp.Count + " installed · " + ready + " ready to play" + (updates.Count > 0 ? " · " + updates.Count + " need updates" : "");
+                    // Say what needs the user first, then what is optional, then what is fine.
+                    var parts = new List<string>();
+                    if (needStep > 0) parts.Add(needStep + (needStep == 1 ? " needs a step" : " need a step"));
+                    if (newer > 0) parts.Add(newer + (newer == 1 ? " update available" : " updates available"));
+                    if (ready > 0) parts.Add(ready + " ready");
+                    if (found.Count > 0 && setUp.Count > 0) parts.Add(found.Count + (found.Count == 1 ? " new game found" : " new games found"));
+                    string sub = !scanned ? "Looking for your games…" : setUp.Count == 0 ? (found.Count == 0 ? "No supported games found yet" : found.Count + (found.Count == 1 ? " supported game found" : " supported games found"))
+                        : parts.Count > 0 ? string.Join(" · ", parts.ToArray()) : setUp.Count + " installed";
                     summary = Text_(header, sub, 0, 46, 360, 44, Dim, subFont);
-                    string primary = !scanned ? "Checking games…" : batch.Count == 0 ? "No updates needed" : setUp.Count == 0 ? "Set up all (" + batch.Count + ")" : "Set up & update all (" + batch.Count + ")";
-                    btnAll = Btn(header, primary, 0, 0, 270, 46, delegate { DoAll(new List<GameInfo>(batch)); }, batch.Count > 0,
-                        "Refresh the UnhobbleX files bundled with this panel and enable PhysX effects where they are off. Running or unsupported games are skipped.");
+                    string primary = !scanned ? "Checking games…" : batch.Count == 0 ? "All up to date" : setUp.Count == 0 ? "Set up all (" + batch.Count + ")" : effectsOff.Count > 0 ? "Update and fix all (" + batch.Count + ")" : "Update all (" + batch.Count + ")";
+                    powerSwitch = new ViewSwitch("Power user view") { On = power };
+                    powerSwitch.Toggled += delegate { power = powerSwitch.On; if (!building) Build(); };
+                    tips.SetToolTip(powerSwitch, "A dense list: every game's folder and effects, and all actions (update, reinstall, details, open folder, remove) directly on its row.");
+                    header.Controls.Add(powerSwitch);
+                    btnAll = Btn(header, primary, 0, 0, 270, 46, delegate { DoAll(new List<GameInfo>(batch)); }, batch.Count > 0 && !gpuSetting,
+                        "Update UnhobbleX in your games and turn on game effects where they are off. Games that are running or not supported are skipped.");
                     btnAll.Enabled = batch.Count > 0;
+                    var removable = setUp.FindAll(g => !g.Running);
+                    btnRemoveAll = null;
+                    if (setUp.Count > 0)
+                    {
+                        btnRemoveAll = Btn(header, "Remove all", 0, 0, 130, 46, delegate { DoRemoveAll(new List<GameInfo>(removable)); }, false,
+                            "Remove UnhobbleX from every set-up game and put the original files back. Games that are running are skipped.");
+                        btnRemoveAll.Enabled = removable.Count > 0;
+                    }
 
-                    gpuBanner = null;
+                    gpuChip = null; gpuNote = null;
                     if (gpuSetting)
                     {
-                        string card = Installer.PhysXGpuName();
-                        bool noCuda32 = Installer.LacksGpuPhysX(card);
-                        gpuBanner = new BufferedPanel { BackColor = Color.FromArgb(255,246,222) }; content.Controls.Add(gpuBanner);
-                        gpuTitle = Text_(gpuBanner, noCuda32 ? "GPU PhysX is selected, but this card cannot run it" : "NVIDIA GPU PhysX is selected", 16, 12, 400, 24, Ink, nameFont);
-                        gpuText = Text_(gpuBanner, noCuda32
-                            ? "NVIDIA Control Panel's PhysX processor names " + card + ". RTX 50-series cards have no 32-bit CUDA, so these games run their PhysX on the CPU anyway, where UnhobbleX speeds it up."
-                            : "NVIDIA Control Panel's PhysX processor is " + (card ?? "the graphics card") + ", so games, test scenes and benchmarks run NVIDIA GPU PhysX. UnhobbleX has no effect on GPU PhysX: it only shows and records performance. To use UnhobbleX, set the PhysX processor to CPU, then restart the game.",
-                            16, 40, 400, 48, Dim, smallFont);
-                        btnGpu = Btn(gpuBanner, "Open NVIDIA Control Panel", 0, 0, 220, 34, delegate { if(operationBusy)return; try { Installer.OpenNvidiaControlPanel(); } catch(Exception ex) { Say(ex.Message,Bad); } }, false,
-                            "Open NVIDIA's PhysX processor setting (Configure Surround, PhysX). Choose CPU to make CPU PhysX the default for every game.");
+                        gpuChip = new PhysXChip(); gpuChip.SetCard(Installer.PhysXGpuName()); gpuChip.Visible = true; header.Controls.Add(gpuChip);
+                        gpuNote = Text_(header, GpuNotice.Games, 0, 0, 400, 20, Dim, smallFont);
                     }
                     checkBanner = null;
                     var todo = scanned ? Checklist() : new List<string>();
                     if (todo.Count > 0)
                     {
                         checkBanner = new BufferedPanel { BackColor = Color.FromArgb(232,240,252) }; content.Controls.Add(checkBanner);
-                        checkTitle = Text_(checkBanner, "Before you play", 16, 12, 400, 24, Ink, nameFont);
+                        checkTitle = Text_(checkBanner, "A few things need a step from you", 16, 12, 400, 24, Ink, nameFont);
                         checkText = Text_(checkBanner, string.Join("\n", todo.ToArray()), 16, 40, 400, 48, Dim, smallFont);
                     }
                     resultLabel = Text_(content, message, 0, 0, 400, 20, messageColor, statusFont); resultLabel.AutoEllipsis = false;
@@ -1300,7 +1658,7 @@ namespace UnhobbleX
                     if (found.Count > 0)
                     {
                         foundBanner = new BufferedPanel { BackColor = Color.FromArgb(234,247,238) }; content.Controls.Add(foundBanner);
-                        foundTitle = Text_(foundBanner, found.Count + (setUp.Count == 0 ? " supported games found" : " more supported games found"), 16, 10, 400, 24, Ink, nameFont);
+                        foundTitle = Text_(foundBanner, found.Count == 1 ? (setUp.Count == 0 ? "1 supported game found" : "1 more game found") : found.Count + (setUp.Count == 0 ? " supported games found" : " more games found"), 16, 10, 400, 24, Ink, nameFont);
                         foundText = Text_(foundBanner, string.Join(", ",found.ConvertAll(g => DisplayName(g.Def)).ToArray()),16,38,400,44,Dim,statusFont);
                         var list = new List<GameInfo>(found);
                         btnFound = Btn(foundBanner,"Review setup…",0,0,150,36,delegate { DoSetUpFound(list); },false,
@@ -1308,9 +1666,9 @@ namespace UnhobbleX
                     }
                     else if(scanned && setUp.Count==0) emptyLabel=Text_(content,"No supported game found. Choose a game folder below to check an installation outside Steam.",0,0,400,44,Dim,statusFont);
                     footer = new BufferedPanel(); content.Controls.Add(footer);
-                    btnAdd = Link(footer,"Game missing? Choose a folder",delegate { AddFolder(); },"Choose a game installation folder to check a supported game that automatic discovery missed, including installations outside Steam.");
-                    btnRefresh = Link(footer,"Check again",delegate { if(operationBusy)return; Say("",Dim); Reload(true); },"Check game folders, installed UnhobbleX files, PhysX settings and running games again.");
-                    footerNote = Text_(footer,"Original loader and changed settings files are backed up during setup.",0,0,400,40,Dim,smallFont);
+                    btnAdd = Link(footer,"Browse for Game Folder...",delegate { AddFolder(); },"Choose a game installation folder to check a supported game that automatic discovery missed, including installations outside Steam.");
+                    btnRefresh = Link(footer,"Rescan Games",delegate { if(operationBusy)return; Say("",Dim); Reload(true); },"Check game folders, installed UnhobbleX files, PhysX settings and running games again.");
+                    footerNote = Text_(footer,"Your original game files are backed up before any change, so you can undo it.",0,0,400,40,Dim,smallFont);
                     content.Enabled = !operationBusy;
                 }
                 resultLabel.Text=message; resultLabel.ForeColor=messageColor;
@@ -1342,7 +1700,7 @@ namespace UnhobbleX
         }
         int TextHeight(Label label, int width)
         {
-            return TextRenderer.MeasureText(label.Text,label.Font,new Size(Math.Max(1,width),int.MaxValue),TextFormatFlags.WordBreak).Height + P(4);
+            return TextRenderer.MeasureText(label.Text,label.Font,new Size(Math.Max(1,width-P(6)),int.MaxValue),TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + P(6);
         }
         bool LayoutContent(out ControlBoundsBatch changes)
         {
@@ -1352,20 +1710,35 @@ namespace UnhobbleX
             changes=b;
             int w=Math.Max(P(200),PanelLayout.ContentWidth(this)-P(48));
             bool narrow=w<P(700); int y=P(14), gap=P(10), x=P(24);
-            b.Set(heading,0,0,narrow?w:Math.Max(P(200),w-P(290)),P(44));
-            b.Set(summary,0,P(46),narrow?w:Math.Max(P(200),w-P(290)),TextHeight(summary,narrow?w:Math.Max(P(200),w-P(290))));
+            int reserve=btnRemoveAll!=null?P(430):P(290);
+            b.Set(heading,0,0,narrow?w:Math.Max(P(200),w-reserve),P(44));
+            b.Set(summary,0,P(46),narrow?w:Math.Max(P(200),w-reserve),TextHeight(summary,narrow?w:Math.Max(P(200),w-reserve)));
             b.Set(btnAll,narrow?0:w-P(270),narrow?b.Get(summary).Bottom+P(10):P(6),Math.Min(w,P(270)),P(46));
-            int headerH=Math.Max(b.Get(summary).Bottom,b.Get(btnAll).Bottom)+gap;
-            b.Set(header,x,y,w,headerH); y+=headerH;
-            if(gpuBanner!=null)
+            int headerBottom=Math.Max(b.Get(summary).Bottom,b.Get(btnAll).Bottom);
+            if(btnRemoveAll!=null)
             {
-                int textW=w-P(32);
-                b.Set(gpuTitle,P(16),P(12),textW,TextHeight(gpuTitle,textW));
-                b.Set(gpuText,P(16),b.Get(gpuTitle).Bottom+P(4),textW,TextHeight(gpuText,textW));
-                b.Set(btnGpu,P(16),b.Get(gpuText).Bottom+P(10),Math.Min(textW,P(220)),P(34));
-                int bannerH=b.Get(btnGpu).Bottom+P(12);
-                b.Set(gpuBanner,x,y,w,bannerH);y+=bannerH+gap;
+                if(narrow)b.Set(btnRemoveAll,0,b.Get(btnAll).Bottom+P(8),Math.Min(w,P(270)),P(40));
+                else b.Set(btnRemoveAll,w-P(270)-P(8)-P(130),P(6),P(130),P(46));
+                headerBottom=Math.Max(headerBottom,b.Get(btnRemoveAll).Bottom);
             }
+            if(gpuChip!=null)
+            {
+                // At narrow widths the action button sits under the summary, so the chip goes under the button.
+                int noteW=narrow?w:Math.Max(P(200),w-P(290)),chipY=(narrow?headerBottom:b.Get(summary).Bottom)+P(8);
+                b.Set(gpuChip,0,chipY,Math.Min(w,gpuChip.Measure()),gpuChip.RowHeight);
+                int noteY=b.Get(gpuChip).Bottom+P(6);
+                b.Set(gpuNote,0,noteY,noteW,TextHeight(gpuNote,noteW));
+                headerBottom=Math.Max(headerBottom,b.Get(gpuNote).Bottom);
+            }
+            {
+                int swW=Math.Min(w,powerSwitch.Measure()), swH=P(26), row2Y=b.Get(summary).Bottom+P(8);
+                if(narrow) b.Set(powerSwitch,0,headerBottom+P(6),swW,swH);
+                else b.Set(powerSwitch,w-swW,row2Y,swW,swH);
+                headerBottom=Math.Max(headerBottom,b.Get(powerSwitch).Bottom);
+            }
+            int headerH=headerBottom+gap;
+            b.Set(header,x,y,w,headerH); y+=headerH;
+            if(progress.Active){int progressH=progress.Measure(w);b.Set(progress,x,y,w,progressH);y+=progressH+gap;}
             if(checkBanner!=null)
             {
                 int textW=w-P(32);
@@ -1377,32 +1750,12 @@ namespace UnhobbleX
             resultLabel.Visible=message.Length>0;
             if(resultLabel.Visible){int resultH=TextHeight(resultLabel,w);b.Set(resultLabel,x,y,w,resultH);y+=resultH+gap;}
             int rowY=0, rowsTop=y;
-            // Wide rows: size the status column to its longest label (at most 160) and use a compact Play button,
-            // so the game name, path and support text keep the room that a fixed status column used to take.
-            int statusW=P(80);
-            foreach(var r in rowViews)statusW=Math.Max(statusW,TextRenderer.MeasureText(r.Status.Text,r.Status.Font).Width+P(10));
-            statusW=Math.Min(statusW,P(160));
-            int playW=P(120), moreW=P(40), btnGap=P(8);
-            int statusX0=w-playW-btnGap-moreW-P(16)-statusW-P(32);
+            // Plain rows are a head (name, one status line, one action, Details) and, when opened, a detail block with the explanation,
+            // location, effects and actions. The power user view is a dense list with the folder, effects and every action on the row.
             foreach(var r in rowViews)
             {
-                int textX=P(50), textW=narrow?w-textX-P(8):Math.Max(P(100),statusX0-textX-P(12));
-                b.Set(r.Icon,P(6),P(8),P(32),P(32));
-                b.Set(r.Name,textX,P(4),textW,P(24));
-                b.Set(r.Folder,textX,P(28),textW,P(17));
-                b.Set(r.Support,textX,P(45),textW,P(18));
-                int statusX=narrow?textX:statusX0, statusY=narrow?P(70):P(12);
-                b.Set(r.StateIcon,statusX,statusY,P(24),P(24));
-                // Keep the status label's native window clear of the Play button.
-                // Transparent labels still paint their background over overlapping siblings.
-                int statusWidth=narrow?Math.Min(P(210),w-statusX-P(40)):statusW;
-                b.Set(r.Status,statusX+P(32),statusY,statusWidth,P(26));
-                if(r.Fix!=null)b.Set(r.Fix,statusX+P(32),statusY+P(30),r.Fix.Width,r.Fix.Height);
-                int buttonY=narrow?statusY+P(r.Fix!=null?60:32):P(12);
-                int playWidth=narrow?Math.Min(P(150),w-textX-P(56)):playW;
-                b.Set(r.Play,narrow?textX:w-playW-btnGap-moreW,buttonY,playWidth,P(34));
-                b.Set(r.More,narrow?textX+playWidth+P(8):w-P(40),buttonY,P(40),P(34));
-                int rowH=narrow?buttonY+P(34)+P(8):P(70);
+                if(r.StyledPower!=power)StyleRow(r);
+                int rowH=power?LayoutPowerRow(b,r,w):LayoutPlainRow(b,r,w,narrow);
                 b.Set(r.Panel,0,rowY,w,rowH);rowY+=rowH;
             }
             b.Set(rows,x,rowsTop,w,rowY); y+=rowY;
@@ -1427,19 +1780,139 @@ namespace UnhobbleX
             if(AutoScrollMinSize!=new Size(0,y))AutoScrollMinSize=new Size(0,y);
             return changed;
         }
+        // Restyle a row's shared labels and buttons when the power user view is switched on or off.
+        void StyleRow(GameRow r)
+        {
+            r.StyledPower = power;
+            r.Folder.Font = power ? smallFont : statusFont; r.Folder.ForeColor = power ? Dim : Ink; r.Folder.AutoEllipsis = power;
+            r.Support.Font = power ? smallFont : statusFont; r.Support.AutoEllipsis = power;
+            r.Support.Text = power ? r.SupportPower : r.SupportDetail;
+            r.Support.ForeColor = r.SupportColor == Bad ? Bad : (power ? Dim : Ink);
+            foreach (var a in r.Actions)
+            {
+                var labels = (string[])a.Tag;
+                a.Text = power ? labels[1] : labels[0];
+                a.Width = TextRenderer.MeasureText(a.Text, a.Font).Width + P(power ? 20 : 28);
+            }
+        }
+        void HideDetails(GameRow r)
+        {
+            foreach (var c in new Control[] { r.About, r.LocCap, r.EffCap, r.SeenCap, r.Seen, r.WhyCap, r.Why }) if (c != null) c.Visible = false;
+        }
+        int LayoutPlainRow(ControlBoundsBatch b, GameRow r, int w, bool narrow)
+        {
+            int playW=P(120), moreW=P(96), btnGap=P(8);
+            int textX=P(50), textW=narrow?w-textX-P(8):Math.Max(P(100),w-playW-btnGap-moreW-textX-P(20));
+            r.Play.Visible=true; r.More.Visible=true;
+            b.Set(r.Icon,P(6),P(8),P(32),P(32));
+            b.Set(r.Name,textX,P(4),textW,P(24));
+            b.Set(r.StateIcon,textX,P(32),P(20),P(20));
+            int statusX=textX+P(26), statusAvail=Math.Max(P(60),textW-P(26));
+            int fixW=r.Fix!=null?r.Fix.Width+P(14):0;
+            int statusWidth=Math.Min(TextRenderer.MeasureText(r.Status.Text,r.Status.Font).Width+P(12),Math.Max(P(60),statusAvail-fixW));
+            b.Set(r.Status,statusX,P(30),statusWidth,P(24));
+            if(r.Fix!=null)b.Set(r.Fix,statusX+statusWidth+P(8),P(31),r.Fix.Width,r.Fix.Height);
+            int headH=P(58);
+            int buttonY=P(12);
+            if(narrow){buttonY=headH;headH+=P(34)+P(8);}
+            int playWidth=narrow?Math.Min(P(120),w-textX-moreW-P(24)):playW;
+            b.Set(r.Play,narrow?textX:w-playW-btnGap-moreW,buttonY,playWidth,P(34));
+            b.Set(r.More,narrow?textX+playWidth+P(8):w-moreW,buttonY,moreW,P(34));
+            int rowH=headH;
+            HideDetails(r);
+            r.Folder.Visible=r.Expanded; r.Support.Visible=r.Expanded;
+            foreach(var a in r.Actions)a.Visible=r.Expanded;
+            if(!r.Expanded)return rowH;
+            foreach(var c in new Control[]{r.About,r.LocCap,r.EffCap,r.SeenCap,r.Seen,r.WhyCap,r.Why})if(c!=null)c.Visible=true;
+            int dw=Math.Max(P(160),w-textX-P(16)), capW=P(150), valX=textX+capW, valW=Math.Max(P(80),dw-capW), y2=headH;
+            b.Set(r.About,textX,y2,dw,TextHeight(r.About,dw)); y2=b.Get(r.About).Bottom+P(6);
+            var pairs=new[]{ new[]{r.LocCap,r.Folder}, new[]{r.EffCap,r.Support}, new[]{r.SeenCap,r.Seen}, new[]{r.WhyCap,r.Why} };
+            foreach(var pair in pairs)
+            {
+                if(pair[0]==null)continue;
+                int vh=Math.Max(P(20),TextHeight(pair[1],valW)); if(pair[1].Text.IndexOf('\\')>=0)vh+=P(18); // unbroken paths wrap at slashes, which the measure cannot predict
+                b.Set(pair[0],textX,y2,capW-P(8),P(20)); b.Set(pair[1],valX,y2,valW,vh); y2+=vh+P(2);
+            }
+            y2+=P(8); int ax=textX, ay=y2;
+            foreach(var a in r.Actions)
+            {
+                int aw=a.Width;
+                if(ax>textX&&ax+aw>textX+dw){ax=textX;ay+=P(38);}
+                b.Set(a,ax,ay,aw,P(32)); ax+=aw+P(8);
+            }
+            return ay+(r.Actions.Count>0?P(32):0)+P(14);
+        }
+        // The dense view: name, folder and effects on the left; status, Play and every other action on the right (below on narrow windows).
+        int LayoutPowerRow(ControlBoundsBatch b, GameRow r, int w)
+        {
+            int textX=P(50), gap=P(6), btnH=P(30), playWidth=P(100);
+            HideDetails(r);
+            r.More.Visible=false; r.Play.Visible=true; r.Folder.Visible=true; r.Support.Visible=true;
+            foreach(var a in r.Actions)a.Visible=true;
+            int rightW=playWidth; foreach(var a in r.Actions)rightW+=gap+a.Width;
+            bool stack=w<textX+P(260)+rightW+P(16);
+            int statusTextW=TextRenderer.MeasureText(r.Status.Text,r.Status.Font).Width+P(12), fixW=r.Fix!=null?r.Fix.Width+P(14):0;
+            b.Set(r.Icon,P(6),P(8),P(32),P(32));
+            if(!stack)
+            {
+                int rx=w-rightW, leftW=Math.Max(P(120),rx-textX-P(16));
+                b.Set(r.Name,textX,P(4),leftW,P(24)); b.Set(r.Folder,textX,P(28),leftW,P(17)); b.Set(r.Support,textX,P(45),leftW,P(18));
+                b.Set(r.StateIcon,rx,P(7),P(20),P(20));
+                int sw=Math.Min(statusTextW,Math.Max(P(60),rightW-P(26)-fixW));
+                b.Set(r.Status,rx+P(26),P(5),sw,P(24));
+                if(r.Fix!=null)b.Set(r.Fix,rx+P(26)+sw+P(8),P(6),r.Fix.Width,r.Fix.Height);
+                int bx=rx; b.Set(r.Play,bx,P(36),playWidth,btnH); bx+=playWidth+gap;
+                foreach(var a in r.Actions){b.Set(a,bx,P(36),a.Width,btnH);bx+=a.Width+gap;}
+                return P(76);
+            }
+            int lw=w-textX-P(8);
+            b.Set(r.Name,textX,P(4),lw,P(24)); b.Set(r.Folder,textX,P(28),lw,P(17)); b.Set(r.Support,textX,P(45),lw,P(18));
+            b.Set(r.StateIcon,textX,P(68),P(20),P(20));
+            int sw2=Math.Min(statusTextW,Math.Max(P(60),lw-P(26)-fixW));
+            b.Set(r.Status,textX+P(26),P(66),sw2,P(24));
+            if(r.Fix!=null)b.Set(r.Fix,textX+P(26)+sw2+P(8),P(67),r.Fix.Width,r.Fix.Height);
+            int fx=textX, fy=P(96);
+            var all=new List<Button>{r.Play}; all.AddRange(r.Actions);
+            foreach(var a in all)
+            {
+                int aw=a==r.Play?playWidth:a.Width;
+                if(fx>textX&&fx+aw>w-P(8)){fx=textX;fy+=btnH+gap;}
+                b.Set(a,fx,fy,aw,btnH); fx+=aw+gap;
+            }
+            return fy+btnH+P(10);
+        }
+
+        void ToggleRow(GameRow r)
+        {
+            if (operationBusy || building || power) return;
+            if (!expandedRows.Add(r.Key)) expandedRows.Remove(r.Key);
+            r.Expanded = expandedRows.Contains(r.Key);
+            r.More.Text = r.Expanded ? "Hide" : "Details";
+            Build();
+        }
+        Button RowAction(GameRow r, string text, string shortText, EventHandler click, string tip, bool enabled)
+        {
+            var b = Btn(r.Panel, text, 0, 0, 100, 32, click, false, tip);
+            b.Tag = new[] { text, shortText };
+            b.Width = TextRenderer.MeasureText(text, b.Font).Width + P(28);
+            b.Enabled = enabled; b.Visible = false; r.Actions.Add(b);
+            return b;
+        }
+        Label Caption(GameRow r, string text, Color c, Font f)
+        {
+            var l = Text_(r.Panel, text, 0, 0, 100, 20, c, f); l.AutoEllipsis = false; l.Visible = false; return l;
+        }
         void CreateRow(GameInfo g, RowInfo info)
         {
             var r=new GameRow { Key=g.Def.AppId+"|"+g.Dir, Panel=new BufferedPanel {BackColor=Color.White} };rows.Controls.Add(r.Panel); rowViews.Add(r);
+            r.Expanded = expandedRows.Contains(r.Key);
             r.Panel.Paint+=delegate(object sender,PaintEventArgs e){using(var pen=new Pen(Line))e.Graphics.DrawLine(pen,0,r.Panel.Height-1,r.Panel.Width,r.Panel.Height-1);};
+            r.Panel.Click+=delegate { ToggleRow(r); };
             r.IconKey=Path.Combine(g.Dir,g.Def.Exe);
             r.Icon=new PictureBox {Image=GameIcon(g),SizeMode=PictureBoxSizeMode.Zoom};r.Panel.Controls.Add(r.Icon);
+            r.Icon.Click+=delegate { ToggleRow(r); };
             r.Name=Text_(r.Panel,DisplayName(g.Def),0,0,400,26,Ink,nameFont);
-            r.Folder=Text_(r.Panel,g.Dir,0,0,400,18,Dim,smallFont);tips.SetToolTip(r.Folder,g.Dir);
-            r.Support=Text_(r.Panel,g.CoreOk?"PhysX supported: "+Effects(g)+(g.Def.AppId==17410?" (experimental).":"."):FirstSentence(g.CoreText),0,0,400,18,g.CoreOk?Dim:Bad,smallFont);
-            if (info.Kind == Kind.Working) r.Support.Text += " · confirmed " + g.Working;
-            else if (!string.IsNullOrEmpty(info.Line) && info.Kind != Kind.NoSpeedUp)
-                r.Support.Text += " · " + info.Line;
-            tips.SetToolTip(r.Support,r.Support.Text + "\n" + g.CoreText);
+            r.Name.Cursor=Cursors.Hand; r.Name.Click+=delegate { ToggleRow(r); };
             r.StateIcon=new PictureBox {Image=Glyph(info.Color,info.Glyph,24),SizeMode=PictureBoxSizeMode.Zoom};r.Panel.Controls.Add(r.StateIcon);
             string explanation = StatusExplanation(g, info);
             var statusLink = new LinkLabel { Text=info.Status, Font=statusFont, AutoEllipsis=true, UseMnemonic=false,
@@ -1447,53 +1920,54 @@ namespace UnhobbleX
                 BackColor=Color.White, Cursor=Cursors.Hand, AccessibleName=DisplayName(g.Def)+": "+info.Status, AccessibleDescription=explanation };
             r.Status=statusLink; r.Panel.Controls.Add(statusLink);
             tips.SetToolTip(statusLink, explanation); tips.SetToolTip(r.StateIcon, explanation);
-            statusLink.LinkClicked += delegate { tips.Hide(r.StateIcon); ShowStatusHelp(statusLink,explanation); };
+            statusLink.LinkClicked += delegate { tips.Hide(r.StateIcon); ToggleRow(r); };
             r.StateIcon.Cursor=Cursors.Hand;
             r.StateIcon.AccessibleName=statusLink.AccessibleName; r.StateIcon.AccessibleDescription=explanation;
-            r.StateIcon.Click += delegate { tips.Hide(r.StateIcon); ShowStatusHelp(statusLink,explanation); };
+            r.StateIcon.Click += delegate { tips.Hide(r.StateIcon); ToggleRow(r); };
             if(info.FixEffects)r.Fix=Link(r.Panel,"Turn effects on",delegate {DoEffects(g);},"Enable the game's additional PhysX effects using its supported configuration settings. Close the game first; the changed settings are backed up.");
+
             bool update=g.State==LoaderState.Outdated;
             r.Play=Btn(r.Panel,g.SetupIncomplete?"Repair":update?"Update":"Play",0,0,150,40,delegate {if(update)DoInstall(g);else Play(g);},false,
                 g.SetupIncomplete?"Retry Mirror's Edge setup and restore its missing UnhobbleX files.":update?"Update UnhobbleX for this game. When it finishes, choose Play to launch.":"Launch normally using the game's existing display settings, then open Live monitor.");
             r.Play.Enabled=!g.Running;
-            r.More=Btn(r.Panel,"•••",0,0,40,40,delegate {if(operationBusy)return;Menu(g,info).Show(r.More,new Point(0,r.More.Height));},false,"Update, details, game folder and remove");
-            r.More.AccessibleName="More options for "+DisplayName(g.Def);
-        }
+            r.More=Btn(r.Panel,r.Expanded?"Hide":"Details",0,0,96,40,delegate {ToggleRow(r);},false,"Show or hide this game's explanation, folder, effects and actions");
+            r.More.AccessibleName="Details for "+DisplayName(g.Def);
 
-        ContextMenuStrip Menu(GameInfo g, RowInfo info)
-        {
-            var m = new ContextMenuStrip { Font = statusFont, ShowImageMargin = false, ShowItemToolTips = true };
-            m.Items.Add(g.SetupIncomplete ? "Repair" : info.Kind == Kind.Update ? "Update" : "Reinstall", null, delegate { DoInstall(g); }).Enabled = !g.Running;
-            if (info.FixEffects) m.Items.Add("Turn PhysX effects on", null, delegate { DoEffects(g); });
-            if (g.RuntimeMissing) m.Items.Add("Get PhysX…", null, delegate { GetPhysX(g); });
-            m.Items.Add("Details…", null, delegate { Details(g); });
-            m.Items.Add("Open game folder", null, delegate { try { Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), "\"" + g.Dir + "\""); } catch (Exception ex) { Say(ex.Message, Bad); } });
-            m.Items.Add(new ToolStripSeparator());
-            m.Items.Add("Remove UnhobbleX", null, delegate { DoRemove(g); }).Enabled = !g.Running;
-            foreach (ToolStripItem item in m.Items) {
-                string help = null;
-                switch (item.Text) {
-                    case "Repair": case "Update": case "Reinstall": help="Install the UnhobbleX version bundled with this panel. Close the game first; original files are backed up."; break;
-                    case "Turn PhysX effects on": help="Enable extra PhysX effects. Close the game first; your previous settings are backed up."; break;
-                    case "Get PhysX…": help="Open the PhysX System Software download page in your browser. Install it, then return here and choose Check again."; break;
-                    case "Details…": help="Show the detected game folder, PhysX core and loader information, including why setup may be unavailable."; break;
-                    case "Open game folder": help="Open this game's installation folder in File Explorer."; break;
-                    case "Remove UnhobbleX": help="Remove UnhobbleX from this game and restore backed-up original files and settings. Close the game first."; break;
-                }
-                if (help != null) item.ToolTipText = ReadableToolTip.Wrap(help);
-            }
-            m.Closed += delegate { BeginInvoke((MethodInvoker)delegate { m.Dispose(); }); };
-            return m;
+            // The opened details: the explanation first, then where the game is and which effects it has.
+            string about = explanation.Replace("\n\n", " ").Replace("\n", " ");
+            if (info.Kind == Kind.Ready && !string.IsNullOrEmpty(info.Line)) about += " " + info.Line;
+            r.About=Caption(r,about,Ink,statusFont);
+            r.LocCap=Caption(r,"Location",Dim,statusFont);
+            r.Folder=Text_(r.Panel,g.Dir,0,0,400,18,Ink,statusFont);r.Folder.AutoEllipsis=false;tips.SetToolTip(r.Folder,g.Dir);
+            r.EffCap=Caption(r,g.CoreOk?"Accelerated effects":"PhysX",Dim,statusFont);
+            r.SupportDetail=g.CoreOk?Cap(Effects(g))+(g.Def.AppId==17410?" (experimental).":"."):FirstSentence(g.CoreText);
+            r.SupportPower=g.CoreOk?"PhysX supported: "+Effects(g)+(g.Def.AppId==17410?" (experimental).":"."):FirstSentence(g.CoreText);
+            if(info.Kind==Kind.Working)r.SupportPower+=" · confirmed "+g.Working;
+            else if(!string.IsNullOrEmpty(info.Line)&&info.Kind!=Kind.NoSpeedUp)r.SupportPower+=" · "+info.Line;
+            r.SupportColor=g.CoreOk?Ink:Bad;
+            r.Support=Text_(r.Panel,r.SupportDetail,0,0,400,18,r.SupportColor,statusFont);
+            r.Support.AutoEllipsis=false; r.Support.Visible=false;
+            tips.SetToolTip(r.Support,r.SupportPower+"\n"+g.CoreText);
+            if (g.Working != null) { r.SeenCap=Caption(r,"Last verified",Dim,statusFont); r.Seen=Caption(r,g.Working,Ink,statusFont); }
+            if (update && !g.SetupIncomplete) { r.WhyCap=Caption(r,"Update details",Dim,statusFont); r.Why=Caption(r,"Installed loader files are older than this panel's bundled version.",Ink,statusFont); }
+
+            if (!update && !g.SetupIncomplete)
+                RowAction(r,"Reinstall","Reinstall",delegate {DoInstall(g);},"Install the UnhobbleX version bundled with this panel again. Close the game first; original files are backed up.",!g.Running);
+            if (g.RuntimeMissing)
+                RowAction(r,"Get PhysX…","Get PhysX…",delegate {GetPhysX(g);},"Open the PhysX System Software download page in your browser. Install it, then return here and choose Rescan Games.",true);
+            RowAction(r,"Full details…","Details…",delegate {Details(g);},"Show the detected game folder, PhysX core and loader information, including why setup may be unavailable.",true);
+            RowAction(r,"Open game folder","Open folder",delegate { try { Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), "\"" + g.Dir + "\""); } catch (Exception ex) { Say(ex.Message, Bad); } },"Open this game's installation folder in File Explorer.",true);
+            RowAction(r,"Remove UnhobbleX","Remove",delegate {DoRemove(g);},"Remove UnhobbleX from this game and restore backed-up original files and settings. Close the game first.",!g.Running);
         }
 
         void Details(GameInfo g)
         {
             string pinned = Path.Combine(g.Dir, "UnhobbleX_PhysX");
-            string fx = g.Effects == 1 ? "on" : g.Effects == 0 ? "off" : "not checked";
+            string fx = g.Effects == 1 ? "on" : g.Effects == 0 ? "off" : Installer.ReadsEffects(g.Def) ? "not checked yet" : "set in the game (UnhobbleX can't read it for this game)";
             MessageBox.Show(this, DisplayName(g.Def) + "\n\nFolder: " + g.Dir + "\nUnhobbleX: " + (g.SetupIncomplete ? "setup incomplete" : g.State == LoaderState.Current ? "installed, current" : g.State == LoaderState.Outdated ? "installed, update available" : "not installed")
                 + "\nPhysX: " + g.CoreText + (Directory.Exists(pinned) ? "\nUses the PhysX that came with the game (" + pinned + ")." : "")
                 + "\nPhysX effects in the game: " + fx + (g.Def.Hint != null ? " (" + g.Def.Hint + ")" : "")
-                + "\nSeen working: " + (g.Working ?? "not yet")
+                + "\nLast verified: " + (g.Working ?? "not yet")
                 + (g.LastRunNoWork ? "\nLatest checked log: parallel work was not confirmed. Menus, short runs and small workloads can cause this; it does not establish a fault." : "")
                 + "\nLog of the last start: " + Path.Combine(g.Dir, "physx_loader.log"),
                 "Details", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -1515,29 +1989,106 @@ namespace UnhobbleX
         {
             if (operationBusy || closing) return;
             activeOperation = request;
+            message = "";     // the last result would read as this operation's
+            progress.Begin(request.Title ?? "Working on your games", request.Detail, request.Note ?? "Keep the games closed until this finishes.", request.Steps);
             SetOperationBusy(true);
             try { GameDiscovery.Start(operation, request); }
-            catch { activeOperation = null; SetOperationBusy(false); throw; }
+            catch { activeOperation = null; progress.End(); SetOperationBusy(false); Build(); throw; }
+            Build();
+            // Started from a row further down: bring the card into view (with the heading when it fits).
+            int scroll = Math.Max(0, -AutoScrollPosition.Y);
+            if (progress.Top < scroll || progress.Bottom > scroll + ClientSize.Height)
+                AutoScrollPosition = new Point(0, progress.Bottom <= ClientSize.Height ? 0 : Math.Max(0, progress.Top - P(8)));
         }
+        // A one-game operation: the card's title names the game and the line under the bar says what happens.
+        static List<ProgressCard.Step> OneStep(GameInfo g, string verb) { return new List<ProgressCard.Step> { new ProgressCard.Step { Verb = verb, Name = DisplayName(g.Def) } }; }
         void OperationError(Exception ex, GameInfo game)
         {
             if (ex is UnauthorizedAccessException) { OfferElevation(); return; }
-            if (ex is NoBackupException && game != null)
-            {
-                string msg = "UnhobbleX has no backup of the original PhysXLoader.dll for " + DisplayName(game.Def) + ", so it cannot put it back itself.\n\n";
-                if (game.Steam)
-                {
-                    if (MessageBox.Show(this, msg + "Steam can restore it: let Steam verify the game's files now?", "Remove", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-                    { try { Process.Start("steam://validate/" + game.Def.AppId); Say("Steam is verifying " + DisplayName(game.Def) + ". Press Check again when it has finished.", Warn); } catch (Exception failure) { Say(failure.Message, Bad); } }
-                }
-                else MessageBox.Show(this, msg + "Repair or reinstall the game to get the original file back.", "Remove", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
+            if (ex is NoBackupException && game != null) OfferOriginalRepair(new List<GameInfo> { game });
             else Say(ex.Message, Bad);
         }
-        void Guarded(GameInfo game, Action action, string done)
+        // The game's own PhysXLoader.dll was replaced before UnhobbleX kept a copy, so Remove cannot put it back. The user chooses: let Steam
+        // restore it first (then Remove again clears UnhobbleX's other files), remove UnhobbleX anyway and leave the game without a loader
+        // until it is verified or reinstalled, or keep UnhobbleX.
+        const string SteamVerifyPath = "Properties › Installed Files › Verify integrity of game files";
+        string Names(List<GameInfo> games) { return string.Join(", ", games.ConvertAll(g => DisplayName(g.Def)).ToArray()); }
+        // How to get a non-Steam copy's original files back, in the words of the store that installed it (Installer.StoreOf).
+        string RepairSteps(List<GameInfo> games)
+        {
+            return string.Join("\n", games.ConvertAll(g => "• " + (
+                g.Store == Installer.GogStore ? "In GOG Galaxy, open " + DisplayName(g.Def) + ", then the settings button next to Play › Manage installation › Verify / Repair."
+                : g.Store == Installer.EpicStore ? "In the Epic Games Launcher, open Library, then " + DisplayName(g.Def) + "'s ••• menu › Manage › Verify."
+                : "Repair or reinstall " + DisplayName(g.Def) + " from where you got it.")).ToArray());
+        }
+        void OfferOriginalRepair(List<GameInfo> games)
+        {
+            var steam = games.FindAll(g => g.Steam); var other = games.FindAll(g => !g.Steam);
+            bool one = games.Count == 1;
+            string msg = "UnhobbleX has no copy of the original PhysXLoader.dll for " + Names(games) + ", so it cannot put it back itself.\n\n";
+            if (steam.Count > 0)
+                msg += "Verify with Steam: Steam restores the original file (" + SteamVerifyPath + "). When it has finished, press Rescan Games, then Remove again"
+                    + " to clear UnhobbleX's other files." + (other.Count > 0 ? " This works only for " + Names(steam) + "." : "") + "\n\n";
+            if (other.Count > 0)
+                msg += "To keep " + Names(other) + " working, get the original file back first, then press Remove again:\n" + RepairSteps(other) + "\n\n";
+            msg += "Remove anyway: UnhobbleX deletes its loader now. " + (one ? "The game" : "These games") + " will not start until "
+                + (steam.Count > 0 && other.Count == 0 ? "Steam verifies " + (one ? "its" : "their") + " files" : (one ? "its" : "their") + " original files are back") + ".";
+            var buttons = new List<string>();
+            if (steam.Count > 0) buttons.Add("Verify with Steam");
+            buttons.Add("Remove anyway"); buttons.Add("Keep UnhobbleX");
+            // Enter verifies with Steam when it can, and otherwise keeps UnhobbleX: never the choice that leaves a game unable to start.
+            string choice = ChoiceDialog.Show(this, "Remove", msg, steam.Count > 0 ? 0 : buttons.Count - 1, buttons.ToArray());
+            if (choice == "Verify with Steam") VerifyWithSteam(steam, "When it has finished, press Rescan Games, then Remove again.");
+            else if (choice == "Remove anyway") RemoveWithoutOriginal(games);
+        }
+        void VerifyWithSteam(List<GameInfo> steam, string after)
+        {
+            try { foreach (var g in steam) Process.Start("steam://validate/" + g.Def.AppId); Say("Steam is verifying " + Names(steam) + ". " + after, Warn); }
+            catch (Exception failure) { Say(failure.Message, Bad); }
+        }
+        void RemoveWithoutOriginal(List<GameInfo> games)
+        {
+            if (operationBusy) return;
+            var removed = new List<GameInfo>();
+            StartOperation(new OperationRequest { Color = Warn,
+                Title = games.Count == 1 ? "Removing UnhobbleX from " + DisplayName(games[0].Def) : "Removing UnhobbleX",
+                Detail = "Deleting UnhobbleX's loader and files.", Note = games.Count == 1 ? "Keep the game closed until this finishes." : "Keep these games closed until this finishes.",
+                Steps = games.ConvertAll(g => new ProgressCard.Step { Verb = "Removing UnhobbleX from", Name = DisplayName(g.Def) }),
+                Run = delegate(BackgroundWorker worker, OperationRequest request) {
+                    foreach (var g in games) Installer.EnsureClosed(g.Def);
+                    var failed = new List<string>();
+                    for (int i = 0; i < games.Count; i++) {
+                        var g = games[i];
+                        Report(worker, i, ProgressCard.StepState.Working);
+                        try { RemoveOne(g, true); removed.Add(g); Report(worker, i, ProgressCard.StepState.Done); }
+                        catch (Exception ex) { failed.Add(DisplayName(g.Def) + ": " + ex.Message); Report(worker, i, ProgressCard.StepState.Failed); }
+                    }
+                    request.Message = (removed.Count > 0 ? "Removed UnhobbleX from " + Names(removed) + ". Get the original files back before playing: "
+                            + (removed.Count == 1 ? "the game has" : "these games have") + " no PhysXLoader.dll now." : "")
+                        + (failed.Count > 0 ? (removed.Count > 0 ? "\n" : "") + "Not removed: " + string.Join("; ", failed.ToArray()) : "");
+                    request.Color = failed.Count > 0 && removed.Count == 0 ? Bad : Warn;
+                },
+                Done = delegate { if (removed.Count > 0) TellToRestoreOriginal(removed); } });
+        }
+        void TellToRestoreOriginal(List<GameInfo> removed)
+        {
+            var steam = removed.FindAll(g => g.Steam); var other = removed.FindAll(g => !g.Steam);
+            bool one = removed.Count == 1;
+            string msg = "UnhobbleX is removed from " + Names(removed) + ". " + (one ? "The game has" : "These games have") + " no PhysXLoader.dll now and will not start until "
+                + (one ? "its" : "their") + " original files are back.\n\n";
+            if (other.Count > 0) msg += RepairSteps(other) + "\n\n";
+            if (steam.Count == 0) { MessageBox.Show(this, msg.TrimEnd(), "Remove", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            msg += "Steam puts the file back when it verifies the game (" + SteamVerifyPath + "). Let Steam verify " + Names(steam) + " now?";
+            if (MessageBox.Show(this, msg, "Remove", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                VerifyWithSteam(steam, "The game" + (steam.Count == 1 ? "" : "s") + " can be played again when it has finished.");
+        }
+        void Guarded(GameInfo game, string verb, string detail, Action action, string done)
         {
             StartOperation(new OperationRequest { Game=game, Message=done, Color=Good,
-                Run=delegate(BackgroundWorker worker, OperationRequest request) { action(); } });
+                Title=verb+" "+DisplayName(game.Def), Detail=detail, Note="Keep the game closed until this finishes.", Steps=OneStep(game,verb),
+                Run=delegate(BackgroundWorker worker, OperationRequest request) {
+                    Report(worker,0,ProgressCard.StepState.Working); action(); Report(worker,0,ProgressCard.StepState.Done);
+                } });
         }
 
         void InstallOne(GameInfo g)
@@ -1551,9 +2102,10 @@ namespace UnhobbleX
         static string ModeTip(GameInfo g)
         {
             GameDef d = g.Def;
-            return d.AppId == 49520 ? " Select UnhobbleX+ for more liquids and sparks, or UnhobbleX Max for the same with maximum particles, unlimited ammo and flight."
+            return d.AppId == 49520 ? " Select UnhobbleX+ for cheaper goo with the stock effects, or UnhobbleX Max for maximum particles, unlimited ammo and flight."
                  : d.AppId == 17410 ? " Select UnhobbleX+ for threaded stock effects, or UnhobbleX Max for extra glass and no-clip flight."
-                 : d.AppId == 50130 ? " On the verified Classic build, select UnhobbleX+ for adaptive cloth and settled-debris collision sleep." : "";
+                 : d.AppId == 50130 ? " On the verified Classic build, select UnhobbleX+ for adaptive cloth and settled-debris collision sleep."
+                 : d.AppId == 50280 ? " Select UnhobbleX+ for experimental adaptive cloth and settled-debris collision sleep." : "";
         }
 
         void DoInstall(GameInfo g)
@@ -1561,24 +2113,60 @@ namespace UnhobbleX
             if (operationBusy) return;
             if (!g.CoreOk && MessageBox.Show(this, g.CoreText + "\n\nThe game will still run normally with UnhobbleX in place, it just will not be any faster. Set it up anyway?", g.Def.Name,
                                              MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-            Guarded(g, delegate { InstallOne(g); },        // unpacking the game's own PhysX takes a few seconds
+            string verb = g.State == LoaderState.Original ? "Setting up" : g.State == LoaderState.Outdated ? "Updating" : g.SetupIncomplete ? "Repairing" : "Reinstalling";
+            Guarded(g, verb, "Backing up the original files and adding UnhobbleX. Unpacking the game's own PhysX can take a few seconds.",
+                           delegate { InstallOne(g); },
                            "Done: " + DisplayName(g.Def) + " is set up. Choose Play when you're ready; this panel connects by itself." + ModeTip(g));
         }
         void DoRemove(GameInfo g)
         {
             if (operationBusy) return;
             if (MessageBox.Show(this, "Remove UnhobbleX from " + DisplayName(g.Def) + " and put the game's original files back?", "Remove", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            Guarded(g, delegate {
-                if (g.Def.AppId == 17410 && File.Exists(Path.Combine(g.Dir, "par_me_install.json"))) SceneLauncher.ConfigureEnhanced(g, true);
-                if (g.Def.AppId == 49520 && Installer.Bl2BridgeInstalled(g.Dir)) SceneLauncher.ConfigureEnhanced(g, true);
-                Installer.Remove(g);
-            }, DisplayName(g.Def) + ": UnhobbleX removed; the original files are back. Shared SDK and other mods are preserved.");
+            Guarded(g, "Removing UnhobbleX from", "Putting the game's original files back.", delegate { RemoveOne(g); }, DisplayName(g.Def) + ": UnhobbleX removed; the original files are back. Shared SDK and other mods are preserved.");
+        }
+        void RemoveOne(GameInfo g, bool withoutOriginal = false)
+        {
+            if (g.Def.AppId == 17410 && File.Exists(Path.Combine(g.Dir, "par_me_install.json"))) SceneLauncher.ConfigureEnhanced(g, true);
+            if (g.Def.AppId == 49520 && Installer.Bl2BridgeInstalled(g.Dir)) SceneLauncher.ConfigureEnhanced(g, true);
+            Installer.Remove(g, withoutOriginal);
+        }
+        // Removes UnhobbleX from every set-up game that is not running. Asks once and lists the games; a failure in one game does not stop the others.
+        void DoRemoveAll(List<GameInfo> targets)
+        {
+            if (operationBusy) return;
+            var list = targets.FindAll(g => !g.Running && g.State != LoaderState.Original);
+            if (list.Count == 0) return;
+            string names = string.Join("\n", list.ConvertAll(g => "  " + DisplayName(g.Def)).ToArray());
+            if (MessageBox.Show(this, "Remove UnhobbleX and restore original game files for the following games?\n\n" + names + "\n\n(Running games will be skipped.)",
+                                "Remove all", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            StartOperation(new OperationRequest {
+                Title=list.Count==1?"Removing UnhobbleX from "+DisplayName(list[0].Def):"Removing UnhobbleX", Detail="Putting the original files back.",
+                Note=list.Count==1?"Keep the game closed until this finishes.":"Keep these games closed until this finishes.",
+                Steps=list.ConvertAll(g => new ProgressCard.Step { Verb="Removing UnhobbleX from", Name=DisplayName(g.Def) }),
+                Run=delegate(BackgroundWorker worker, OperationRequest request) {
+                foreach (var g in list) Installer.EnsureClosed(g.Def);
+                var done=new List<string>(); var failed=new List<string>();
+                for (int i=0;i<list.Count;i++) {
+                    var g=list[i]; var state=ProgressCard.StepState.Failed;
+                    Report(worker,i,ProgressCard.StepState.Working);
+                    try { RemoveOne(g); done.Add(DisplayName(g.Def)); state=ProgressCard.StepState.Done; }
+                    catch (NoBackupException) {
+                        failed.Add(DisplayName(g.Def)+": no copy of its original PhysXLoader.dll is kept, so UnhobbleX is still in it");
+                        (request.NoBackup ?? (request.NoBackup = new List<GameInfo>())).Add(g);
+                    }
+                    catch (Exception ex) { failed.Add(DisplayName(g.Def)+": "+ex.Message); }
+                    Report(worker,i,state);
+                }
+                request.Message=(done.Count>0?"Removed UnhobbleX from "+string.Join(", ",done.ToArray())+". The original files are back.":"")
+                    +(failed.Count>0?(done.Count>0?"\n":"")+"Not removed: "+string.Join("; ",failed.ToArray()):"");
+                request.Color=failed.Count>0?Warn:Good;
+            }});
         }
         void DoEffects(GameInfo g)
         {
             if (operationBusy) return;
             if (g.Running) { Say("Close " + DisplayName(g.Def) + " first: it rewrites its settings when it exits.", Warn); return; }
-            Guarded(g, delegate { Installer.TurnOnPhysXEffects(g.Def); }, DisplayName(g.Def) + ": PhysX effects are on (a copy of the old settings file was kept).");
+            Guarded(g, "Turning on PhysX effects in", "Changing the game's settings file. A copy of the old one is kept.", delegate { Installer.TurnOnPhysXEffects(g); }, DisplayName(g.Def) + ": PhysX effects are on (a copy of the old settings file was kept).");
         }
 
         void DoSetUpFound(List<GameInfo> found)
@@ -1604,10 +2192,18 @@ namespace UnhobbleX
             if (fresh.Count > 0) text.Append("Set up: " + string.Join(", ", fresh.ConvertAll(g => DisplayName(g.Def)).ToArray()) + "\n");
             if (upd.Count > 0) text.Append("Update: " + string.Join(", ", upd.ConvertAll(g => DisplayName(g.Def)).ToArray()) + "\n");
             if (effects.Count > 0) text.Append("Turn PhysX effects on: " + string.Join(", ", effects.ConvertAll(g => DisplayName(g.Def)).ToArray()) + "\n");
-            if (skipped != null && skipped.Count > 0) text.Append("Skipped: " + string.Join(", ", skipped.ConvertAll(g => DisplayName(g.Def) + (g.Running ? " (running)" : " (won't speed up)")).ToArray()) + "\n");
+            if (skipped != null && skipped.Count > 0) text.Append("Skipped: " + string.Join(", ", skipped.ConvertAll(g => DisplayName(g.Def) + (g.Running ? " (running)" : " (Unsupported Build)")).ToArray()) + "\n");
             text.Append("\nThe original files are backed up. Close these games first.");
             if (MessageBox.Show(this, text.ToString(), "Set up UnhobbleX", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-            StartOperation(new OperationRequest { Run=delegate(BackgroundWorker worker, OperationRequest request) {
+            // One step per game: set up or update it, then turn its effects on where they are off.
+            var order = new List<GameInfo>(install); foreach (var g in effects) if (!order.Contains(g)) order.Add(g);
+            var steps = order.ConvertAll(g => new ProgressCard.Step { Name = DisplayName(g.Def),
+                Verb = !install.Contains(g) ? "Turning on PhysX effects in" : g.State == LoaderState.Outdated ? "Updating" : "Setting up" });
+            string title = steps.Count == 1 ? steps[0].Verb + " " + steps[0].Name : install.Count == 0 ? "Turning on PhysX effects" : fresh.Count == 0 ? "Updating your games" : "Setting up your games";
+            StartOperation(new OperationRequest { Title=title, Steps=steps,
+                Detail=steps.Count == 1 ? (install.Count > 0 ? "Backing up the original files and adding UnhobbleX." : "Changing the game's settings file. A copy of the old one is kept.") : "Checking that the game folders can be changed …",
+                Note=(steps.Count == 1 ? "Keep the game closed until this finishes." : "Keep these games closed until this finishes.") + " The original files are backed up first.",
+                Run=delegate(BackgroundWorker worker, OperationRequest request) {
                 // Unique probe names cannot overwrite a user's file. Fail the preflight
                 // before any installations if a folder cannot be written to.
                 foreach (var g in install) {
@@ -1617,16 +2213,19 @@ namespace UnhobbleX
                     finally { if(File.Exists(probe))File.Delete(probe); }
                 }
                 var done=new List<string>(); var failed=new List<string>();
-                var failedInstall=new HashSet<GameInfo>();
-                foreach(var g in install) {
-                    worker.ReportProgress(0,"Setting up "+DisplayName(g.Def)+" …");
-                    try { InstallOne(g);done.Add(DisplayName(g.Def)); }
-                    catch(Exception ex) { failedInstall.Add(g);failed.Add(DisplayName(g.Def)+": "+ex.Message); }
-                }
-                foreach(var g in effects) {
-                    if(failedInstall.Contains(g))continue;
-                    try { Installer.TurnOnPhysXEffects(g.Def);if(!done.Contains(DisplayName(g.Def)))done.Add(DisplayName(g.Def)); }
-                    catch(Exception ex) { done.Remove(DisplayName(g.Def));failed.Add(DisplayName(g.Def)+" settings: "+ex.Message); }
+                for(int i=0;i<order.Count;i++) {
+                    var g=order[i]; bool ok=true;
+                    Report(worker,i,ProgressCard.StepState.Working);
+                    if(install.Contains(g)) {
+                        try { InstallOne(g); }
+                        catch(Exception ex) { ok=false;failed.Add(DisplayName(g.Def)+": "+ex.Message); }
+                    }
+                    if(ok && effects.Contains(g)) {
+                        try { Installer.TurnOnPhysXEffects(g); }
+                        catch(Exception ex) { ok=false;failed.Add(DisplayName(g.Def)+" settings: "+ex.Message); }
+                    }
+                    if(ok)done.Add(DisplayName(g.Def));
+                    Report(worker,i,ok?ProgressCard.StepState.Done:ProgressCard.StepState.Failed);
                 }
                 request.Message=(done.Count>0?"Done: "+string.Join(", ",done.ToArray())+". Start a game; this panel connects by itself.":"")
                     +(failed.Count>0?(done.Count>0?"\n":"")+"Not done: "+string.Join("; ",failed.ToArray()):"");
@@ -1660,7 +2259,7 @@ namespace UnhobbleX
         void GetPhysX(GameInfo g)
         {
             if (operationBusy) return;
-            try { Process.Start(Installer.PhysXDownload); Say("Install the PhysX System Software, then press Check again.", Warn); }
+            try { Process.Start(Installer.PhysXDownload); Say("Install the PhysX System Software, then press Rescan Games.", Warn); }
             catch (Exception ex) { Say(ex.Message, Bad); }
         }
 
@@ -1758,6 +2357,40 @@ namespace UnhobbleX
             void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
             void GetAttributes(uint mask, out uint attribs);
             void Compare(IShellItem other, uint hint, out int order);
+        }
+    }
+
+    // A message box whose buttons say what they do. Returns the chosen button's text, or null for the last (safe) choice, Esc and the close
+    // button. `preferred` is the button Enter presses and that has the focus at first.
+    static class ChoiceDialog
+    {
+        public static string Show(IWin32Window owner, string title, string text, int preferred, params string[] choices)
+        {
+            using (var form = Build(title, text, preferred, choices))
+                return form.ShowDialog(owner) == DialogResult.OK ? (string)form.Tag : null;
+        }
+        internal static Form Build(string title, string text, int preferred, string[] choices)
+        {
+            var form = new Form { Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false,
+                StartPosition = FormStartPosition.CenterParent, AutoScaleMode = AutoScaleMode.Dpi, AutoScaleDimensions = new SizeF(96f, 96f),
+                Font = new Font("Segoe UI", 9f), BackColor = Color.White, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+            var layout = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Padding = new Padding(18, 16, 18, 14) };
+            var message = new Label { Text = text, AutoSize = true, MaximumSize = new Size(470, 0), Margin = new Padding(0, 0, 0, 16), UseMnemonic = false };
+            var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.RightToLeft, Anchor = AnchorStyles.Right, Margin = Padding.Empty, WrapContents = false };
+            // Right to left: add the last (safe) choice first so the buttons read in the given order.
+            for (int i = choices.Length - 1; i >= 0; i--)
+            {
+                string choice = choices[i]; bool safe = i == choices.Length - 1;
+                var button = new Button { Text = choice, AutoSize = true, MinimumSize = new Size(110, 30), Padding = new Padding(8, 0, 8, 0), Margin = new Padding(8, 0, 0, 0), UseMnemonic = false };
+                if (safe) { button.DialogResult = DialogResult.Cancel; form.CancelButton = button; }
+                else button.Click += delegate { form.Tag = choice; form.DialogResult = DialogResult.OK; };
+                if (i == preferred) form.AcceptButton = button;
+                row.Controls.Add(button);
+            }
+            layout.Controls.Add(message, 0, 0); layout.Controls.Add(row, 0, 1);
+            form.Controls.Add(layout);
+            if (form.AcceptButton != null) form.ActiveControl = (Control)form.AcceptButton;
+            return form;
         }
     }
 }

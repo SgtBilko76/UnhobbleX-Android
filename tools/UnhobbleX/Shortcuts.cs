@@ -115,6 +115,19 @@ namespace UnhobbleX
             reset.Click+=delegate {ResetDefaults();};
             RefreshValues();
         }
+        // Hover text for every row, through the panel's shared tooltip.
+        internal void Explain(ToolTip tips) {
+            var defaults=new ShortcutSettings();
+            for(int i=0;i<keys.Length;i++) {
+                if(i==6)continue;
+                string name=ShortcutSettings.Names[i];bool fly=i>=7;
+                tips.SetToolTip(enabled[i],fly?"Use this key for "+name+" while flying. Off leaves the key to the game.":"Turn the "+name+" shortcut on or off, in the panel and in the game. Off leaves its key free.");
+                tips.SetToolTip(keys[i],"Click, then press the new key for "+name+(fly?" (a single key, no Ctrl, Alt or Shift)":"; Ctrl, Alt and Shift combinations work")+". Esc cancels.");
+                tips.SetToolTip(resets[i],"Put "+name+" back to its default key, "+ShortcutSettings.KeyText(defaults.Values[i])+".");
+            }
+            tips.SetToolTip(flight,"Fly the camera with the keys below in Borderlands 2 and Mirror's Edge while UnhobbleX Max runs. Hold the rise key for 1 second to take off. The keys work only while the game has focus.");
+            tips.SetToolTip(reset,"Put every shortcut back to its default key and default on/off switch. Changes save immediately.");
+        }
         internal void ResetDefaults() {EndCapture();Commit(new ShortcutSettings());}
         void Commit(ShortcutSettings next) {
             string conflict=next.Conflict();
@@ -156,7 +169,9 @@ namespace UnhobbleX
         static readonly int[] shortcutIds={HOTKEY_F5,HOTKEY_F6,HOTKEY_F7,HOTKEY_F8,HOTKEY_ID,0x505d};
         void CreateShortcuts() {
             shortcutEditor=Add(new ShortcutEditor(demo?new ShortcutSettings():ShortcutSettings.Load()){Visible=false},LX,0,LW,600);
+            shortcutEditor.Explain(tips);
             btnShortcuts=Add(new Button{Text="Keyboard shortcuts ▾",Visible=false},LX,0,200,30);
+            tips.SetToolTip(btnShortcuts,"Show or hide the keys for switching modes, the overlay and UnhobbleX Max flight, and choose your own.");
             btnShortcuts.Click+=delegate {shortcutEditor.EndCapture();shortcutsOpen=!shortcutsOpen;LayoutBelow();};
             shortcutEditor.Changed+=delegate {
                 if(!demo)shortcutEditor.Settings.Save();

@@ -556,12 +556,14 @@ static int gpu_reference(const ParCtl* c) { return par_ctl_on_gpu(c) && !strcmp(
 static int mapping_open(int control)
 {
     ParCtl* c = g_ctl;
-    if (c->magic != PARCTL_MAGIC || c->version != PARCTL_VERSION || c->game != PC_GAME_BL2 || c->hook_ok != 1 || c->pid != GetCurrentProcessId())
+    // On GPU PhysX the core is NVIDIA's own and no CPU hook is installed: hook_ok, the game id and the workload counters stay unset there, and the scene only runs and records.
+    int gpu = par_ctl_on_gpu(c);
+    if (c->magic != PARCTL_MAGIC || c->version != PARCTL_VERSION || c->pid != GetCurrentProcessId() || (!gpu && (c->game != PC_GAME_BL2 || c->hook_ok != 1)))
         return set_err("BL2's supported PhysX hook/control layout is not active. Update the loader and panel together (ABI 4).");
     if (c->effects_schema != PC_EFFECTS_SCHEMA) return set_err("BL2 Mode 3 telemetry schema is incompatible. Update the loader and panel together.");
     if (c->fluids_hw && !gpu_reference(c))
         return set_err("Hardware PhysX fluids detected. Close BL2, select CPU as the PhysX processor in NVIDIA Control Panel, then relaunch this test. Mode 3 requires CPU PhysX.");
-    if (c->workload_stats_version != 1) return set_err("Update the installed UnhobbleX loader: this benchmark requires workload counters in OFF mode.");
+    if (c->workload_stats_version != 1 && !gpu) return set_err("Update the installed UnhobbleX loader: this benchmark requires workload counters in OFF mode.");
     if (control) {
         S.expected_enabled = strcmp(S.mode, "off") ? 1 : 0; S.expected_threads = S.threads;
         c->enabled = S.expected_enabled; c->threads = S.threads; c->log_stats = 0;
@@ -999,13 +1001,14 @@ static void finish(int failed)
     S.finishing = 1; S.finish_at = now_s();
     if (S.pc) { char keep[256]; strcpy(keep, g_err); g_err[0] = 0; call(S.pc, "StopFire", 1, AN(0)); strcpy(g_err, keep); }
     if (!failed && !S.manual) {
-        if (S.peak_particles < 1000) add_failure("Fewer than 1,000 live particles observed; this was not a heavy PhysX run.");
+        int counters = !par_ctl_on_gpu(g_ctl);   // the particle and fluid counters come from the CPU hook, which GPU PhysX does not have: the run is then only recorded
+        if (counters && S.peak_particles < 1000) add_failure("Fewer than 1,000 live particles observed; this was not a heavy PhysX run.");
         int used = S.single_weapon ? 1 : 6;
         for (int i = 0; i < used && i < S.nweapons; ++i)
             if (S.phase_shots[i] < (unsigned)(i >= 4 ? 2 : 3) || S.phase_grenades[i] < 1 || S.phase_frames[i] < 30) {
                 add_failure("A phase lacked actual gunfire, grenade spawns or rendered frames."); break;
             }
-        if (S.physics[4] < 1 || S.physics[5] < 1) add_failure("Both SPH and non-interacting particle fluids were not observed.");
+        if (counters && (S.physics[4] < 1 || S.physics[5] < 1)) add_failure("Both SPH and non-interacting particle fluids were not observed.");
     }
     if (!S.manual) write_frames(S.rows, S.nrows, 0);
     if (S.effects_used) {

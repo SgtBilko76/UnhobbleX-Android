@@ -1,6 +1,6 @@
 # Cryo_TestScene.ps1 - the Cryostasis Tech Demo as a test scene: 1920 x 1080 titled window, software PhysX, UnhobbleX loader in place for the run.
 # Everything this script changes in the demo folder is backed up first and restored (and verified by hash) after the demo closes:
-#   config.cfg       resolution 1920 x 1080, @r.windowed = 1, @p.hardware = 0 (CPU PhysX, the path UnhobbleX speeds up), @r.shadermodel = 4 (Direct3D 10;
+#   config.cfg       resolution 1920 x 1080, @r.windowed = 1, @p.hardware = 0 (CPU PhysX, the path UnhobbleX speeds up; 1 while the NVIDIA setting is GPU PhysX), @r.shadermodel = 4 (Direct3D 10;
 #                    the Direct3D 9 path crashes on the test machine). The demo rewrites config.cfg on exit, so it is restored afterwards.
 #   PhysXLoader.dll  the demo has none of its own (it uses the system loader); ours is added for the run unless UnhobbleX is already installed.
 #   physx_par.txt    threads for the hook ('0' = start in Off; switch modes from the panel or with F5 / F6).
@@ -42,6 +42,19 @@ function Hash($path) {                                                     # .NE
     try { [BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-', '') } finally { $fs.Dispose(); $sha.Dispose() }
 }
 function Demo-Running { return Test-UnhobbleXSceneGameRunning cryostasis }
+# GPU PhysX is the NVIDIA Control Panel's PhysX processor setting (physxGpuId not all zero, or Auto-select).  The demo has its own "hardware PhysX" switch (@p.hardware) and
+# creates software scenes when it is 0 whatever the NVIDIA setting says, so on GPU the scene leaves it on 1; for the CPU runs UnhobbleX speeds up it is 0.
+function Test-GpuPhysX {
+    try {
+        $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+        $nv = $hive.OpenSubKey('SYSTEM\CurrentControlSet\Services\nvlddmkm\Parameters\NVAPI')
+        if ($nv) { try { $id = $nv.GetValue('physxGpuId'); if ($id -is [byte[]]) { foreach ($b in $id) { if ($b) { return $true } } } } finally { $nv.Dispose() } }
+        $nv = $hive.OpenSubKey('SYSTEM\CurrentControlSet\Services\nvlddmkm\Parameters\Global\NVTweak')
+        if ($nv) { try { if ($nv.GetValue('NvCplPhysxAuto') -eq 1) { return $true } } finally { $nv.Dispose() } }
+    } catch { }
+    return $false
+}
+$gpuPhysX = Test-GpuPhysX
 function Is-Ours($path) { (Test-Path -LiteralPath $path) -and ([IO.File]::ReadAllText($path, [Text.Encoding]::GetEncoding(28591)).Contains('physx_loader attach')) }
 
 function Restore-Run($run) {
@@ -78,7 +91,7 @@ $Marker = @($Marker | ForEach-Object { $_ -split ',' } | Where-Object { $_ })   
 foreach ($m in $Marker) { if ($m -notmatch '^par_[A-Za-z0-9_]+\.txt$') { throw "Not a loader marker file name: $m" } }
 $changes = @('config.cfg', 'physx_par.txt', 'par_window.txt', 'par_bgactive.txt', 'physx_loader.log') + $(if ($installed -and -not $Loader) { @() } else { @('PhysXLoader.dll') }) + $Marker
 if ($DryRun) {
-    [pscustomobject]@{ Game = 'Cryostasis Tech Demo'; Directory = $dir; Window = $display.Label; Physics = 'CPU (@p.hardware = 0)'
+    [pscustomobject]@{ Game = 'Cryostasis Tech Demo'; Directory = $dir; Window = $display.Label; Physics = $(if ($gpuPhysX) { 'GPU (@p.hardware = 1, NVIDIA Control Panel)' } else { 'CPU (@p.hardware = 0)' })
         StartMode = $StartMode; Threads = $Threads; Seconds = $Seconds; LoaderAlreadyInstalled = $installed; FilesChangedAndRestored = ($changes -join ', ') }
     exit 0
 }
@@ -97,7 +110,7 @@ $demo = $null
 try {
     $maxGraphics = if ($display.Windowed) { [ordered]@{} } else { Get-UnhobbleXMaxGraphics 'Cryo' }   # fullscreen: the demo launcher's highest settings (SceneDisplay.ps1)
     $keep = Get-Content -LiteralPath $cfg | Where-Object { $_ -notmatch '^@(r\.windowed|v\.sx|v\.sy|p\.hardware|r\.shadermodel)\s' -and ($maxGraphics.Count -eq 0 -or $_ -notmatch ('^(' + (($maxGraphics.Keys | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\s')) }
-    $keep += @("@v.sx = $Width", "@v.sy = $Height", ("@r.windowed = "+[int]$display.Windowed), '@p.hardware = 0', '@r.shadermodel = 4')
+    $keep += @("@v.sx = $Width", "@v.sy = $Height", ("@r.windowed = "+[int]$display.Windowed), "@p.hardware = $([int]$gpuPhysX)", '@r.shadermodel = 4')
     foreach ($key in $maxGraphics.Keys) { $keep += "$key = $($maxGraphics[$key])" }
     if ($maxGraphics.Count) { Write-Output 'Fullscreen: highest graphics settings for this run (best textures, real shadows, motion blur, caustics, 16x anisotropic filtering); config.cfg is restored afterwards.' }
     Set-Content -LiteralPath $cfg -Value $keep -Encoding ascii
@@ -109,7 +122,8 @@ try {
         Set-Content -LiteralPath (Join-Path $dir 'par_bgactive.txt') -Value '' -Encoding ascii
     } else { foreach($name in @('par_window.txt','par_bgactive.txt')){[IO.File]::Delete((Join-Path $dir $name))} }
     $demo = Start-Process -FilePath $exe -ArgumentList '-exec', '"@g.benchmark 1"' -WorkingDirectory $dir -PassThru
-    Write-Output "Cryostasis Tech Demo started: $($display.Label), CPU PhysX, mode $StartMode ($Threads threads). $(if($Seconds){"Closes after $Seconds s or when the demo ends."}else{'Auto-close off; close the demo when finished.'})"
+    $physxText = if ($gpuPhysX) { 'GPU PhysX (NVIDIA Control Panel)' } else { "CPU PhysX, mode $StartMode ($Threads threads)" }
+    Write-Output "Cryostasis Tech Demo started: $($display.Label), $physxText. $(if($Seconds){"Closes after $Seconds s or when the demo ends."}else{'Auto-close off; close the demo when finished.'})"
     if($Seconds -eq 0){$demo.WaitForExit()}
     if ($Seconds -gt 0 -and -not $demo.WaitForExit($Seconds * 1000)) {
         Write-Output 'Time limit reached; closing the demo.'

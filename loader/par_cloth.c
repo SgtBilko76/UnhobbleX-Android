@@ -34,6 +34,7 @@
 
 extern void logf_(const char* fmt, ...);
 extern int par_core_file_matches(HMODULE core,unsigned bytes,unsigned crc);
+extern int par_exe_code_matches(HMODULE exe,unsigned bytes,unsigned crc);
 extern int par_bg_on(void);                                   // par_bg.c: background mode keeps the game rendering behind other programs
 
 typedef void (__fastcall *sys_fn)(void* self, void* edx, float dt);
@@ -883,7 +884,7 @@ static void zone(unsigned char* sys, int ph, int push)
 
 static unsigned vcall(unsigned char* c, unsigned off) { void** vt = *(void***)c; return ((vget_fn)vt[off / 4])(c, NULL); }
 
-// Mafia Classic preview. The internal virtual setter/getter are byte-verified
+// Mafia II preview. The internal virtual setter/getter are byte-verified
 // in the exact 2010 core; the native fixture checks their whole-step behavior.
 static int g_mafia_on,g_mafia_fixture,g_mafia_active,g_mafia_benchmark;
 // Shared cosmetic iteration controller; the ABI remains specific to each core.
@@ -1660,8 +1661,33 @@ static void __fastcall hook_cloth_sim(void* selfv,void* edx,float dt) {
     if(start){par_calls_register(PCALL_CLOTH_HOOK);par_call_end(start,PCALL_CLOTH,selfv,0,0,0);}
 }
 
+// Which verified Mafia II executable this process is: 1 Classic, 2 Public Demo, 0 neither.
+static int mafia_edition(void)
+{
+    char exe[MAX_PATH]; GetModuleFileNameA(NULL,exe,sizeof exe);
+    const char* name=strrchr(exe,'\\');name=name?name+1:exe;
+    if(_stricmp(name,"mafia2.exe"))return 0;
+    HMODULE game=GetModuleHandleA(NULL);
+    if(par_core_file_matches(game,24942232,0x9CFF890Bu))return 2;
+    // Steam can change Classic's headers and resources while keeping the code byte-for-byte identical.
+    return (par_core_file_matches(game,24350872,0x21278C9Eu) || par_exe_code_matches(game,21865984,0x4D0EC707u))?1:0;
+}
+
+// GPU PhysX runs NVIDIA's own build of the core (variant 0), which none of the CPU hooks recognise.  The launcher-driven Mafia II scenes
+// (built-in benchmark, Public Demo street and front yard) still have to start there, so arm just that part for a verified executable.
+static void mafia_scenes_without_cpu_hooks(void)
+{
+    int edition=mafia_edition();
+    if(!edition)return;
+    extern void mafia_benchmark_enable(int demo);
+    mafia_benchmark_enable(edition==2);
+    { char value[8]; g_mafia_benchmark=GetEnvironmentVariableA("PXPAR_MAFIA_BENCHMARK",value,sizeof value) && value[0]=='1'; }
+    logf_("par/mafia: scene automation armed without the CPU hooks (NVIDIA's PhysX core, e.g. GPU PhysX)%s",edition==2?"; verified Public Demo build":"");
+}
+
 void par_cloth_install(unsigned char* base, int core_variant_283, int stats)
 {
+    if (core_variant_283 == 0 && g_ctl->game == PC_GAME_MAFIA) { mafia_scenes_without_cpu_hooks(); return; }
     if (core_variant_283 != 1 && core_variant_283 != 2 && core_variant_283 != 3 && core_variant_283 != 7) return;
     const ClothCore* cc = core_variant_283 == 7 ? &g_coreArkham33 : core_variant_283 == 3 ? &g_coreArkham : core_variant_283 == 2 ? &g_coreLastLight : &g_core2010;
     char dir[MAX_PATH * 2]; snprintf(dir, sizeof(dir), "%s", g_ctl->dir); char p[MAX_PATH * 2 + 32]; snprintf(p, sizeof(p), "%spar_nocloth.txt", dir);
@@ -1787,17 +1813,20 @@ void par_cloth_install(unsigned char* base, int core_variant_283, int stats)
         g_mafia_fixture=(!_stricmp(name,"mafia_cloth_adapter_test.exe") || !_stricmp(name,"mafia_debris_adapter_test.exe")) && GetEnvironmentVariableA("PXPAR_MAFIA_TEST",test,sizeof test) && test[0]=='1';
         static const unsigned char setter[]={0x8b,0x44,0x24,0x04,0x89,0x81,0x80,0,0,0,0xc2,4,0};
         static const unsigned char getter[]={0x8b,0x81,0x80,0,0,0,0xc3};
-        int identity=g_mafia_fixture || (!_stricmp(name,"mafia2.exe") && par_core_file_matches(GetModuleHandleA(NULL),24350872,0x21278C9Eu));
-        if(identity && par_core_file_matches((HMODULE)base,3032416,0xB25965F1u) &&
+        int edition=mafia_edition(), demo=edition==2, classic=edition==1;
+        if((g_mafia_fixture || classic || demo) && par_core_file_matches((HMODULE)base,3032416,0xB25965F1u) &&
            sig_ok(base,0xCD30,setter,sizeof setter) && sig_ok(base,0xCD40,getter,sizeof getter)) {
-            extern void mafia_benchmark_enable(void);
+            extern void mafia_benchmark_enable(int demo);
             extern void mafia_debris_install(unsigned char*,int);
             mafia_debris_install(base, g_mafia_fixture);
             g_mafia_on=1; g_clive=1; mafia_policy_reset(&g_mafia_policy);
             { char value[8]; g_mafia_motion_on=GetEnvironmentVariableA("PXPAR_MAFIA_UPDATE_RATES",value,sizeof value) && value[0]=='1';
               if(GetEnvironmentVariableA("PXPAR_MAFIA_CLOTH_MOTION",value,sizeof value))g_mafia_motion_on=value[0]=='1'; }
-            if (!g_mafia_fixture) mafia_benchmark_enable();
-            { char value[8]; g_mafia_benchmark = !g_mafia_fixture && GetEnvironmentVariableA("PXPAR_MAFIA_BENCHMARK",value,sizeof value) && value[0]=='1'; }
+            if (classic || demo) {
+                char value[8];
+                mafia_benchmark_enable(demo);
+                g_mafia_benchmark = GetEnvironmentVariableA("PXPAR_MAFIA_BENCHMARK",value,sizeof value) && value[0]=='1';
+            }
             g_ctl->effects_schema=PC_EFFECTS_SCHEMA;g_ctl->effects_backend=PC_EFFECT_BACKEND_CPU;
             g_ctl->effects_caps=PC_EFFECT_CAP_CLOTH|PC_EFFECT_CAP_ADAPTIVE|PC_EFFECT_CAP_CPU_PHYSX;
             g_ctl->effects_status=1; g_ctl->effects_multiplier=1;
@@ -1806,6 +1835,7 @@ void par_cloth_install(unsigned char* base, int core_variant_283, int stats)
                 else if(!_stricmp(start,"off")) {g_ctl->effects_mode=0;g_ctl->enabled=0;}
             }
             logf_("par/mafia: Mode 3 cloth preview ready: 60 FPS target, 40-85%% authored iterations (minimum 4, never increased); native contacts/attachments/cadence retained; per-step restoration");
+            if(demo)logf_("par/mafia: verified Public Demo build");
             if(g_mafia_motion_on)logf_("par/mafia/rate: quiet cloth budget ready: 1 s below 0.05 units/s at 16 sampled points, half current solver iterations (minimum 4); observed motion restores budget; movement/contact cadence unchanged");
         } else logf_("par/mafia: Mode 3 identity/setter validation failed; existing Exact/Off paths retained");
     }
