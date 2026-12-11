@@ -6,65 +6,63 @@
 
 Many PhysX games from around 2010 run all their CPU physics effects, such as debris, fluids and cloth, on a single core. In heavy scenes that one core holds the whole game back. UnhobbleX spreads the same physics across your other cores, with the same effects.
 
-**[Download the latest release](https://github.com/villevu/UnhobbleX/releases/latest)** · Windows · free and open source (MIT) · early preview
+**[Download the latest release](https://github.com/villevu/UnhobbleX/releases/latest)** (Windows 10/11)
 
-This tool is a work in progress. So far I have been testing it on my Intel iGPU laptop and my very old AMD PC (Phenom X3 + HD 4650), along with my main PC with Ryzen + Nvidia, so far everything seems to work. Best to start with the **UnhobbleX** mode; **UnhobbleX+** and **UnhobbleX Max** are experimental. Read the [known limits](#what-unhobblex-does) before reporting an issue.
+This tool is a work in progress. So far I have been testing it on my Intel iGPU laptop and my very old AMD PC (Phenom X3 + HD 4650), along with my main PC with Ryzen + Nvidia, so far everything seems to work.
 
 
 ## Install
 
 1. Download the Windows ZIP from the [Releases page](https://github.com/villevu/UnhobbleX/releases), extract it and run **UnhobbleX.exe**. Keep the `UnhobbleX-files` folder next to it: it holds the PhysX loader, the test scenes and the mini-game. You don't need the source code, a compiler or Python.
 2. **On an NVIDIA card, set the PhysX processor to CPU** in NVIDIA Control Panel. The tool can detect GPU mode as well but can't speed it up, only display data, useful for benchmarking though.
-3. Close any running games and open **Games / install**. Steam installs are found automatically, and GOG and Epic ones should be too, although that hasn't been tested on real installs yet. For anything else, use **Browse for Game Folder**.
-4. Pick the setup action shown for each game, look over the changes and confirm. Setup backs up the original loader, adds the game's own PhysX runtime where needed, and turns on PhysX effects if it can find the game's settings.
-5. Make sure PhysX effects are on in the game, then press **Play** or start the game as usual. The panel connects on its own: **Ready to play** means the files are in place, and **Working** means the loader has seen physics running in parallel.
+3. Close any running games and open **Games / install**. Steam installs are found automatically, and GOG and Epic ones should be too, although that hasn't been tested on real installs yet. For anything else, use **Browse for Game Folder...**.
+4. Pick the setup action for each game, review the changes, and confirm. Setup backs up the original loader, adds a private PhysX runtime where needed, and enables PhysX effects if it can find the game's config.
+5. Make sure PhysX effects are enabled in the game, then hit **Play** or launch it normally. The panel connects automatically: **Ready to play** means the files are in place, and **Working** means parallel physics has been detected.
 
 UnhobbleX needs Windows, .NET Framework 4.x and Windows PowerShell. So far I've tested on Win10 and 11.
 
-**Just installed the game?** Start it once so it writes its settings, close it, then press **Rescan Games**. If the panel can't read the effects setting, check it in the game. Borderlands 2 needs PhysX Effects on Medium or High, Metro needs Advanced PhysX on, Mafia II needs APEX PhysX on Medium or High, and the Arkham games need PhysX on Normal or High.
+**Just installed the game?** You may need to start it once so it writes its settings, close it, then press **Rescan Games**. If the panel can't read the effects setting, check it in the game. Borderlands 2 needs PhysX Effects on Medium or High, Metro needs Advanced PhysX on, Mafia II needs APEX PhysX on Medium or High, and the Arkham games need PhysX on Normal or High.
 
-**Borderlands 2's PhysX option greyed out?** Switch the PhysX processor to the GPU for a moment, change the option in the game, then switch back to CPU.
+**Borderlands 2's PhysX option greyed out?** The game locks it when PhysX runs on the CPU, on any graphics card. The panel should set it for you when you set the game up or press **Turn effects on**, with the game closed. By hand: in `Documents\My Games\Borderlands 2\WillowGame\Config\WillowEngine.ini`, set `PhysXLevel=2` (High; 1 is Medium). On an NVIDIA card you can also switch the PhysX processor to the GPU for a moment, change the option in the game, then switch back to CPU.
 
 ## Supported games
 
-UnhobbleX only patches PhysX builds it recognizes. Anything else is left untouched, and the Games page and `physx_loader.log` tell you why. Different editions or patches of a game can ship different PhysX builds, so check the Games tab for your own install.
+UnhobbleX only patches PhysX builds it recognizes. Unsupported builds are left untouched (check the Games tab or `physx_loader.log` for details). Different editions or patches can ship different PhysX DLLs, so check the Games tab for your specific install.
 
 | Game | What it speeds up, and how well it's tested |
 | --- | --- |
 | Borderlands 2 (Steam) | Mostly done, some features are still wip, such as further cloth optimizations. |
 | Metro 2033 (original Steam edition) | Works, though Redux isn't supported yet. |
 | Metro: Last Light (original) | Works, though Redux isn't supported yet. |
-| Batman: Arkham Asylum GOTY (Steam) | Particle and fluid collision, and cloth (see the caveat below). Setup uses the PhysX that comes with the game, which gets everything; the current NVIDIA PhysX gets collision only. SPH stays single-threaded. |
-| Batman: Arkham City GOTY (Steam) | Particle and fluid collision, SPH and cloth. Matches the original in the simulator and runs in the game's benchmark. Experimental UnhobbleX+ simplifies dense smoke and updates cloth less often; it hasn't been checked by eye in normal play yet. |
-| Mafia II Classic (Steam) | Fluid collision and cloth on the 2010 PhysX build that comes with the game (setup uses it). The newer 2024 build gets fluids only and has only been tested outside the game. |
-| Mafia II Public Demo (Steam) | The same 2010 PhysX build as Mafia II Classic. Modes 1 to 3 have been checked in the opening mission. |
-| Mirror's Edge | Experimental particle collision threading. UnhobbleX Max adds action effects. Needs a recognized game executable as well as a recognized PhysX build. |
-| Cryostasis Tech Demo | Particle and fluid collision and SPH on recognized PhysX 2.7.3 builds, with measured gains in the demo. Cloth stays single-threaded. |
+| Batman: Arkham Asylum GOTY (Steam) | Particle/fluid collision and cloth. Uses the bundled PhysX. |
+| Batman: Arkham City GOTY (Steam) | Particle/fluid collision, SPH, and cloth. UnhobbleX+ simplifies dense smoke and lowers cloth update rate (experimental). |
+| Mafia II Classic (Steam) | Particles and cloth on the bundled 2010 PhysX build. |
+| Mafia II Public Demo (Steam) | Same 2010 PhysX build as Mafia II Classic. |
+| Mirror's Edge | Mostly works, though some frame spikes still. |
+| Cryostasis Tech Demo | Particle/fluid collision and SPH on supported PhysX 2.7.3 builds. |
 
-For games that use the system-wide PhysX (Metro 2033, Mafia II, Arkham Asylum, Cryostasis), setup unpacks a private copy from the PhysX installer that came with the game, so everyone runs the same build. It doesn't install anything system-wide. Running on a PC that has never had PhysX installed hasn't been fully tested, and some games check for it themselves. For Last Light, keep its bundled PhysX and CUDA files together.
+For games that use the system-wide PhysX (Metro 2033, Mafia II, Arkham Asylum, Cryostasis), setup unpacks a private copy from the PhysX installer that came with the game, so everyone runs the same build. It doesn't install anything system-wide. Running on a PC that has never had PhysX installed hasn't been fully tested much yet.
 
 ### What UnhobbleX does 
 
-The UnhobbleX mode (called Exact internally) tries to give the same physics results as the original for the same inputs and time steps. Originally I started this project just to see how far I could actually push Physx with proper multithreading while retaining all the original math and systems otherwise. In a real game, though, a higher frame rate changes the time steps, so debris and other chaotic effects can land differently from one run to the next.
+The UnhobbleX mode (called Exact internally) tries to give the same physics results as the original. Originally I started this project just to see how far I could actually push PhysX with actual multithreading while retaining all the original math and systems otherwise. In a real game, though, a higher frame rate changes the time steps, so effects can land differently from one run to the next.
 
-The Batman games are still a bit wip. Most of the effects work well, but there's still some frame spikes. Need more investigating. Also in Arkham Asylum, UnhobbleX wakes cloths the game leaves frozen in mid-air on CPU PhysX, as GPU PhysX does. An empty `par_noclothwake.txt` next to the loader turns that off.
+The Batman games are still a bit WIP—most effects work well, though there are still some frame spikes that need more investigation. Also in Arkham Asylum, UnhobbleX intentionally wakes cloths that the game leaves frozen in mid-air on CPU PhysX (looks like a bug in the original implementation). An empty `par_noclothwake.txt` next to the loader turns that off.
 
 ## Modes and controls
 
 | Mode | What it does |
 | --- | --- |
-| **1 · Original PhysX** | The game's own single-threaded PhysX, unchanged. |
-| **2 · UnhobbleX** | The same physics on several CPU threads, with the same results where tested. Effects look as they did originally. |
-| **3 · UnhobbleX+** | Experimental, and different per game. Borderlands 2 keeps its stock particle amounts but runs some effects more cheaply. Mafia II and both Arkham games get adaptive cloth; Arkham City also optimizes smoke and cloth further. Metro: Last Light and Mafia II use adaptive particle sleeping when not moving. Cryostasis water uses fewer neighbours, though the fluid particles systems are still a bit wip. |
-| **4 · UnhobbleX Max** | Only supported for a few games atm (Borderlands 2 and Mirrors Edge). Borderlands 2 gets maximum particles, unlimited ammo and grenades, and flight/no-clip. Mirror's Edge gets extra glass + sparks on punches and barges, plus flight / noclip. Keep it to single-player, and pick a lower mode to get normal movement and ammo back. |
-
-The panel shows what each mode does for the game you're playing, under the mode buttons. If an effect stays on "waiting", its bridge may be missing. UnhobbleX+ and Max aren't remembered between launches; pick them again after the game starts.
+| **1 · Original PhysX** | Stock single-threaded PhysX, unmodified. |
+| **2 · UnhobbleX** | Multithreaded CPU PhysX with stock visuals and physics behavior. |
+| **3 · UnhobbleX+** | Experimental, and different per game. Borderlands 2 runs some effects more cheaply. Mafia II and both Arkham games get adaptive cloth; Arkham City also optimizes smoke and cloth further. Metro: Last Light and Mafia II use adaptive particle sleeping when not moving. Cryostasis water uses fewer neighbours, though the fluid particles systems are still a bit wip. |
+| **4 · UnhobbleX Max** | Currently supported in Borderlands 2 and Mirror's Edge. Borderlands 2 gets maximum particles, unlimited ammo/grenades, and flight/no-clip. Mirror's Edge gets extra glass effects + sparks on punches and barges (useful for testing), plus flight/no-clip. Best to keep this mode to single-player. |
 
 | Key | Action |
 | --- | --- |
-| F5 / F6 | Previous / next mode (F6 can go into UnhobbleX Max where it exists) |
+| F5 / F6 | Previous / next mode |
 | F8 | Show or hide the overlay |
-| F7 | Switch the overlay between simple and full |
+| F7 | Switch the overlay between simple and full modes |
 
 <details>
 <summary><b>More about shortcuts, flight and threads</b></summary>
@@ -85,13 +83,13 @@ Files, scripts and logs still use the internal mode names off, exact, enhanced a
 
 ## FAQ
 
-**Does it change how my games look?** Not in the UnhobbleX mode: the effects are the game's own, and the physics give the same results where tested. UnhobbleX+ and Max can look different.
+**Does it change how my games look?** Not in **UnhobbleX** mode—effects and physics behavior match stock. **UnhobbleX+** and **UnhobbleX Max** can look different.
 
 **What does it change on my PC?** Setup puts its own PhysX loader in the game's folder after backing up the original, and adds a private copy of the game's PhysX where needed. Nothing is installed system-wide, and **Remove UnhobbleX** puts the original loader back. Everything else UnhobbleX keeps (settings, benchmark runs) stays in an `UnhobbleX-data` folder next to UnhobbleX.exe.
 
-**Do I need an NVIDIA card?** No. UnhobbleX speeds up PhysX running on the CPU.
+**Do I need an NVIDIA card?** No. UnhobbleX speeds up PhysX running on the CPU. So it should work on anything, Intel, AMD, Nvidia, etc.
 
-**Is it safe to use online?** These are older games, and as far as we know none of them use competitive anti-cheat. UnhobbleX Max gives you unlimited ammo and flight, so maybe don't use it in co-op with other people.
+**Is it safe to use online?** These are older games, and as far as I know none of them use competitive anti-cheat. UnhobbleX Max gives you unlimited ammo and flight, so maybe don't use it in co-op with other people.
 
 **Why does Windows warn about the download?** The builds aren't signed (I'm cheap). Download only from the Releases page and check the ZIP against `SHA256SUMS.txt` (see Troubleshooting).
 
@@ -101,15 +99,15 @@ Files, scripts and logs still use the internal mode names off, exact, enhanced a
 
 **Mirror's Edge:** setup also installs its experimental effects bridge and glass package for the recognized executable. UnhobbleX Max adds the action effects and flight.
 
-**Mini-game:** the fifth tab is a small first-person physics playground I had originally built a long time ago in Blender's Game Engine, for a small demo game on my YouTube when I made my first video about the problems with Physx (www.youtube.com/watch?v=WtfTqV2ZPO0). This new version is much improved though. Play it in the tab or in its own window. F11 toggles full screen. It runs on the open-source Jolt physics library (original was Bullet physics) plus this project's own threaded water and cloth, so it doesn't need PhysX. It comes in the `UnhobbleX-files` folder.
+**Mini-game:** the fifth tab is a small first-person physics playground I had originally built a long time ago in Blender's Game Engine, for a small demo game on my YouTube when I made [my first video about the problems with PhysX](https://www.youtube.com/watch?v=WtfTqV2ZPO0). This new version is much improved though. Play it in the tab or in its own window. F11 toggles full screen. It runs on the open-source Jolt physics library (original was Bullet physics) plus this project's own threaded water and cloth, so it doesn't need PhysX. It comes in the `UnhobbleX-files` folder.
 
-**Test scenes and Benchmarks:** repeatable testing runs. You don't need them to play. Some are experimental or need an existing save. They change game files and settings temporarily and put them back afterwards, so let that finish before starting another run. Recording benchmark video needs ffmpeg.
+**Test scenes and Benchmarks:** repeatable testing runs. You don't need them to play. Some are experimental or need an existing save. They temporarily swap game files and settings and restore them on exit, so let a run finish cleaning up before starting another. Recording benchmark video needs ffmpeg.
 
 ## Update and remove
 
 **Update:** close your games, extract the newer ZIP over your UnhobbleX folder (your `UnhobbleX-data` folder stays), run UnhobbleX.exe and use **UnhobbleX update** or the actions on the Games page.
 
-**Remove:** close the game and choose **••• → Remove UnhobbleX**. This restores the original loader (or removes the one UnhobbleX added), along with the private PhysX copies and bridges it installed. Shared SDKs and other mods are left alone. PhysX effects that setup turned on stay on; the previous settings files are kept next to them as `.unhobblex.bak` if you want to go back.
+**Remove:** close the game and choose **Details → Remove UnhobbleX**. This restores the original loader (or removes the one UnhobbleX added), along with the private PhysX copies and bridges it installed. Shared SDKs and other mods are left alone. PhysX effects that setup turned on stay on; the previous settings files are kept next to them as `.unhobblex.bak` if you want to go back.
 
 **Remove completely:** press **Remove all** on the Games page first, then delete the UnhobbleX folder. UnhobbleX keeps nothing in AppData or the registry. In the game folders, Remove leaves only its backup of the original loader (`PhysXLoader.dll.orig`) and the `.unhobblex.bak` settings copies. If you set PhysX to the CPU for UnhobbleX, you can switch it back in NVIDIA Control Panel.
 
@@ -125,7 +123,7 @@ Steam's Verify can replace the loader with the original; just run setup again af
 | Unsupported build | The game's row explains why. Don't copy PhysX files from another game; new builds need their own support. |
 | An effect is waiting or stopped | Borderlands 2: update its setup and restart. Mirror's Edge: check the executable is supported and update setup. Use mode 2 in the meantime. |
 | Setup failed or was interrupted | The original backups are kept. Read the error, then retry or remove. Steam Verify can repair game files; run setup again after. |
-| Windows warns about an unsigned download | The builds are unsigned for now. Check you got it from the Releases page, and compare `Get-FileHash -Algorithm SHA256` on the ZIP with `SHA256SUMS.txt`. Don't turn off Windows protection. |
+| Windows warns about an unsigned download | Builds aren't code-signed yet (see FAQ). Make sure you downloaded from the Releases page and verify the ZIP with `Get-FileHash -Algorithm SHA256` against `SHA256SUMS.txt` rather than disabling Windows protection. |
 
 When reporting a problem, include the UnhobbleX version, game and edition, mode, the error or row text, your effects settings and steps to reproduce. `physx_loader.log` is next to the installed loader. Logs and screenshots can contain local paths or player names, so look them over before sharing. Please don't upload saves or game files.
 
