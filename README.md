@@ -1,45 +1,29 @@
-<p align="center"><img src="assets/branding/unhobblex.png" width="96" height="96" alt="UnhobbleX"></p>
+<p align="center"><img src="assets/readme/banner.webp" width="100%" alt="UnhobbleX: the UnhobbleX box sends work down eight lanes to eight busy CPU cores. Multithreaded CPU PhysX, up to 32 cores."></p>
 
-# UnhobbleX
+<p align="center"><img src="assets/readme/metro-last-light-comparison.webp" width="100%" alt="Metro: Last Light side by side in Original PhysX, UnhobbleX and NVIDIA GPU PhysX, with frame-rate charts below. Averages: 45, 247 and 233 fps"><br><sub>Metro: Last Light, the Revolution scene played back in sync: Original PhysX, UnhobbleX and NVIDIA's GPU PhysX.</sub></p>
+
+<p align="center"><img src="assets/readme/mafia-2-comparison.webp" width="49%" alt="Mafia II Classic's built-in PhysX benchmark in Original PhysX, UnhobbleX and UnhobbleX+. Averages: 22, 68 and 98 fps"> <img src="assets/readme/borderlands-2-comparison.webp" width="49%" alt="Borderlands 2, a recorded fight in The Fridge, in Original PhysX, UnhobbleX and UnhobbleX+. Averages: 48, 83 and 128 fps"><br><sub>Left: Mafia II Classic's built-in PhysX benchmark. Right: a recorded fight in Borderlands 2's The Fridge. Both in Original PhysX, UnhobbleX and the experimental UnhobbleX+. All recorded on the development PC (Ryzen 7 3700X).</sub></p>
 
 Many PhysX games from around 2010 run all their CPU physics effects, such as debris, fluids and cloth, on a single core. In heavy scenes that one core holds the whole game back. UnhobbleX spreads the same physics across your other cores, with the same effects.
 
 **[Download the latest release](https://github.com/villevu/UnhobbleX/releases/latest)** · Windows · free and open source (MIT) · early preview
 
-<p align="center"><img src="assets/readme/metro-2033-comparison.jpg" width="100%" alt="Metro 2033's built-in benchmark side by side: Original PhysX on the left, UnhobbleX on the right, with frame-rate charts below"><br><sub>Metro 2033's built-in benchmark, recorded on the same PC in both modes. Average over the whole run: 59 fps with the game's own PhysX, 146 fps with UnhobbleX.</sub></p>
+This tool is a work in progress. So far I have been testing it on my Intel iGPU laptop and my very old AMD PC (Phenom X3 + HD 4650), along with my main PC with Ryzen + Nvidia, so far everything seems to work. Best to start with the **UnhobbleX** mode; **UnhobbleX+** and **UnhobbleX Max** are experimental. Read the [known limits](#what-unhobblex-does) before reporting an issue.
 
-This tool is a work in progress. So far I have been testing it on my Intel iGPU laptop and my very old AMD PC (Phenom X3 + HD 4650), along with my main PC with Ryzen + Nvidia, so far everything seems to work. Best to start with the **UnhobbleX** mode; **UnhobbleX+** and **UnhobbleX Max** are experimental. Read the [known limits](#what-the-unhobblex-mode-does-and-doesnt-do) before reporting an issue.
-
-## Does it help?
-
-It helps when CPU PhysX is what's holding the frame rate back: effects-heavy scenes with the game's PhysX effects turned up. Menus and GPU-heavy scenes may barely change.
-
-Measured on the development PC: Ryzen 7 3700X (8 cores / 16 threads), NVIDIA graphics with PhysX set to the CPU, Windows 11.
-
-| Game | Test | Original PhysX | UnhobbleX |
-| --- | --- | --- | --- |
-| Metro 2033 | Built-in Frontline benchmark, whole run | 59 fps | 146 fps |
-| Borderlands 2 | A recorded fight in The Fridge, replayed in each mode | 33 fps | 74 fps (100 with UnhobbleX+) |
-| Metro: Last Light | Built-in benchmark, heaviest stretch | 24 fps | 39 fps |
-| Cryostasis Tech Demo | The demo, alternating on and off | 14.5 fps | 76.2 fps |
-
-<p align="center"><img src="assets/readme/borderlands-2-comparison.jpg" width="100%" alt="Borderlands 2 side by side in Original PhysX, UnhobbleX and UnhobbleX+, with frame-rate charts below"><br><sub>Borderlands 2: the same recorded fight in Original PhysX, UnhobbleX and the experimental UnhobbleX+.</sub></p>
-
-The panel has a **Benchmarks** tab, so you can run the same comparison on your own PC.
 
 ## Install
 
-1. Download the Windows ZIP from the [Releases page](https://github.com/villevu/UnhobbleX/releases), extract it to a folder you'll keep (not inside Program Files), and run **UnhobbleX.exe** from there. Keep the `UnhobbleX-files` folder next to it: it holds the PhysX loader, the test scenes and the mini-game. You don't need the source code, a compiler or Python.
-2. **On an NVIDIA card, set the PhysX processor to CPU** in NVIDIA Control Panel. On the GPU, UnhobbleX has nothing to speed up. (RTX 50-series cards run GPU PhysX only in the games on NVIDIA's list and the rest on the CPU anyway.)
-3. Close any running games and open **Games / install**. Steam installs are found automatically, and GOG and Epic ones should be too, although that hasn't been tested on real installs yet. For anything else, use **Browse for Game Folder...**.
+1. Download the Windows ZIP from the [Releases page](https://github.com/villevu/UnhobbleX/releases), extract it and run **UnhobbleX.exe**. Keep the `UnhobbleX-files` folder next to it: it holds the PhysX loader, the test scenes and the mini-game. You don't need the source code, a compiler or Python.
+2. **On an NVIDIA card, set the PhysX processor to CPU** in NVIDIA Control Panel. The tool can detect GPU mode as well but can't speed it up, only display data, useful for benchmarking though.
+3. Close any running games and open **Games / install**. Steam installs are found automatically, and GOG and Epic ones should be too, although that hasn't been tested on real installs yet. For anything else, use **Browse for Game Folder**.
 4. Pick the setup action shown for each game, look over the changes and confirm. Setup backs up the original loader, adds the game's own PhysX runtime where needed, and turns on PhysX effects if it can find the game's settings.
 5. Make sure PhysX effects are on in the game, then press **Play** or start the game as usual. The panel connects on its own: **Ready to play** means the files are in place, and **Working** means the loader has seen physics running in parallel.
 
-UnhobbleX needs Windows, .NET Framework 4.x and Windows PowerShell. It has mostly been tested on Windows 11.
+UnhobbleX needs Windows, .NET Framework 4.x and Windows PowerShell. So far I've tested on Win10 and 11.
 
-**Just installed the game?** Start it once so it writes its settings, close it, then press **Rescan Games**. If the panel can't read the effects setting, check it in the game yourself: "Ready" doesn't mean effects are on. Borderlands 2 needs PhysX Effects on Medium or High, Metro needs Advanced PhysX on, Mafia II needs APEX PhysX on Medium or High, and the Arkham games need PhysX on Normal or High.
+**Just installed the game?** Start it once so it writes its settings, close it, then press **Rescan Games**. If the panel can't read the effects setting, check it in the game. Borderlands 2 needs PhysX Effects on Medium or High, Metro needs Advanced PhysX on, Mafia II needs APEX PhysX on Medium or High, and the Arkham games need PhysX on Normal or High.
 
-**Borderlands 2's PhysX option greyed out on NVIDIA?** Switch the PhysX processor to the GPU for a moment, change the option in the game, then switch back to CPU.
+**Borderlands 2's PhysX option greyed out?** Switch the PhysX processor to the GPU for a moment, change the option in the game, then switch back to CPU.
 
 ## Supported games
 
@@ -47,9 +31,9 @@ UnhobbleX only patches PhysX builds it recognizes. Anything else is left untouch
 
 | Game | What it speeds up, and how well it's tested |
 | --- | --- |
-| Borderlands 2 (Steam) | Fluid collision and SPH. Checked against the original in a simulator and in an automated combat scene. UnhobbleX+ and Max are built in; nothing extra to download. |
-| Metro 2033 (original Steam edition) | Fluid collision. Checked with the built-in benchmark. Redux isn't supported. |
-| Metro: Last Light (original) | Fluid collision and cloth. Fluids have been tested in the game; cloth and long sessions need more testing. Redux isn't supported. |
+| Borderlands 2 (Steam) | Mostly done, some features are still wip, such as further cloth optimizations. |
+| Metro 2033 (original Steam edition) | Works, though Redux isn't supported yet. |
+| Metro: Last Light (original) | Works, though Redux isn't supported yet. |
 | Batman: Arkham Asylum GOTY (Steam) | Particle and fluid collision, and cloth (see the caveat below). Setup uses the PhysX that comes with the game, which gets everything; the current NVIDIA PhysX gets collision only. SPH stays single-threaded. |
 | Batman: Arkham City GOTY (Steam) | Particle and fluid collision, SPH and cloth. Matches the original in the simulator and runs in the game's benchmark. Experimental UnhobbleX+ simplifies dense smoke and updates cloth less often; it hasn't been checked by eye in normal play yet. |
 | Mafia II Classic (Steam) | Fluid collision and cloth on the 2010 PhysX build that comes with the game (setup uses it). The newer 2024 build gets fluids only and has only been tested outside the game. |
@@ -59,7 +43,7 @@ UnhobbleX only patches PhysX builds it recognizes. Anything else is left untouch
 
 For games that use the system-wide PhysX (Metro 2033, Mafia II, Arkham Asylum, Cryostasis), setup unpacks a private copy from the PhysX installer that came with the game, so everyone runs the same build. It doesn't install anything system-wide. Running on a PC that has never had PhysX installed hasn't been fully tested, and some games check for it themselves. For Last Light, keep its bundled PhysX and CUDA files together.
 
-### What the UnhobbleX mode does and doesn't do
+### What UnhobbleX does 
 
 The UnhobbleX mode (called Exact internally) tries to give the same physics results as the original for the same inputs and time steps. Originally I started this project just to see how far I could actually push Physx with proper multithreading while retaining all the original math and systems otherwise. In a real game, though, a higher frame rate changes the time steps, so debris and other chaotic effects can land differently from one run to the next.
 
@@ -105,7 +89,7 @@ Files, scripts and logs still use the internal mode names off, exact, enhanced a
 
 **What does it change on my PC?** Setup puts its own PhysX loader in the game's folder after backing up the original, and adds a private copy of the game's PhysX where needed. Nothing is installed system-wide, and **Remove UnhobbleX** puts the original loader back. Everything else UnhobbleX keeps (settings, benchmark runs) stays in an `UnhobbleX-data` folder next to UnhobbleX.exe.
 
-**Do I need an NVIDIA card?** No. UnhobbleX speeds up PhysX running on the CPU, which is what these games use without an NVIDIA card. Most testing so far has been with NVIDIA graphics, though.
+**Do I need an NVIDIA card?** No. UnhobbleX speeds up PhysX running on the CPU.
 
 **Is it safe to use online?** These are older games, and as far as we know none of them use competitive anti-cheat. UnhobbleX Max gives you unlimited ammo and flight, so maybe don't use it in co-op with other people.
 

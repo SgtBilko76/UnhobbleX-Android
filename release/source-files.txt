@@ -26,8 +26,10 @@ assets/audio/deep-glide-exact.wav
 assets/audio/deep-glide-off.wav
 assets/branding/unhobblex.ico
 assets/branding/unhobblex.png
-assets/readme/borderlands-2-comparison.jpg
-assets/readme/metro-2033-comparison.jpg
+assets/readme/banner.webp
+assets/readme/borderlands-2-comparison.webp
+assets/readme/mafia-2-comparison.webp
+assets/readme/metro-last-light-comparison.webp
 loader/bl2_adaptive_goo.h
 loader/bl2_goo_interactions.h
 loader/bl2_liquid_pressure.h

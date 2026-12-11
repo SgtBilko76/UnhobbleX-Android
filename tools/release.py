@@ -141,6 +141,10 @@ def download_guide(data):
     text = data.decode("utf-8-sig")
     # Centred image paragraphs (the logo, screenshots and their captions) are one line each; the ZIP has no images.
     text = re.sub(r'^<p align="center"><img [^\n]+</p>[ \t]*(?:\r?\n)*', "", text, flags=re.M)
+    if not text.startswith("#"):
+        # The README opens with its banner image instead of a title; the ZIP's copy gets the name as its title.
+        newline = "\r\n" if "\r\n" in text else "\n"
+        text = "# UnhobbleX" + newline * 2 + text
     text = text.replace("[DEVELOPMENT.md](DEVELOPMENT.md)", "`DEVELOPMENT.md` in the source package")
     text = text.replace("(loader/par_overlay_font.LICENSE.txt)", "(THIRD_PARTY_NOTICES.txt)")
     return text.encode("utf-8")

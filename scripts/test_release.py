@@ -108,6 +108,13 @@ class ReleaseContracts(unittest.TestCase):
         self.assertEqual(packaged, b"# UnhobbleX\r\n\r\nIntro.\r\n\r\n## Next\r\n")
         release.validate_doc_links({"README.md": packaged}, {"README.md"})
 
+    def test_download_guide_gets_a_title_when_the_readme_opens_with_a_banner(self):
+        guide = (b'<p align="center"><img src="assets/readme/banner.webp" alt="x"></p>\r\n\r\n'
+                 b'<p align="center"><img src="a.webp" width="49%"> <img src="b.webp" width="49%"><br><sub>Both.</sub></p>\r\n\r\n'
+                 b'Intro.\r\n\r\n## Next\r\n')
+        packaged = release.download_guide(guide)
+        self.assertEqual(packaged, b"# UnhobbleX\r\n\r\nIntro.\r\n\r\n## Next\r\n")
+
     def test_missing_html_image_is_rejected(self):
         with self.assertRaises(release.ReleaseError):
             release.validate_docs(dict(self.files, **{"README.md": b'<img src="private/screenshot.png">'}))
