@@ -27,6 +27,7 @@ assets/audio/deep-glide-off.wav
 assets/branding/unhobblex.ico
 assets/branding/unhobblex.png
 assets/readme/banner.webp
+assets/readme/panel.webp
 assets/readme/results.webp
 loader/bl2_adaptive_goo.h
 loader/bl2_goo_interactions.h
