@@ -143,8 +143,9 @@ def validate_doc_links(files, documents):
 def download_guide(data):
     """Same canonical guide; adapt source-only links for the small Windows ZIP."""
     text = data.decode("utf-8-sig")
-    # Centred image paragraphs (the logo, screenshots and their captions) are one line each; the ZIP has no images.
-    text = re.sub(r'^<p align="center"><img [^\n]+</p>[ \t]*(?:\r?\n)*', "", text, flags=re.M)
+    # Centred image paragraphs (the logo, screenshots and their captions, and the video's picture, which is a link) are
+    # one line each; the ZIP has no images.
+    text = re.sub(r'^<p align="center">(?:<a [^>\n]*>)?<img [^\n]+</p>[ \t]*(?:\r?\n)*', "", text, flags=re.M)
     if not text.startswith("#"):
         # The README opens with its banner image instead of a title; the ZIP's copy gets the name as its title.
         newline = "\r\n" if "\r\n" in text else "\n"

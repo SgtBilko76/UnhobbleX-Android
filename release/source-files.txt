@@ -29,6 +29,7 @@ assets/branding/unhobblex.png
 assets/readme/banner.webp
 assets/readme/panel.webp
 assets/readme/results.webp
+assets/readme/video.webp
 loader/bl2_adaptive_goo.h
 loader/bl2_goo_interactions.h
 loader/bl2_liquid_pressure.h

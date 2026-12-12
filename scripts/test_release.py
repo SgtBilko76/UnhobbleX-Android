@@ -115,6 +115,11 @@ class ReleaseContracts(unittest.TestCase):
         packaged = release.download_guide(guide)
         self.assertEqual(packaged, b"# UnhobbleX\r\n\r\nIntro.\r\n\r\n## Next\r\n")
 
+    def test_download_guide_drops_a_linked_picture(self):
+        guide = (b'Intro.\r\n\r\n<p align="center"><a href="https://www.youtube.com/watch?v=x"><img src="assets/readme/video.webp" '
+                 b'width="100%" alt="Watch"></a></p>\r\n\r\n## Next\r\n')
+        self.assertEqual(release.download_guide(guide), b"# UnhobbleX\r\n\r\nIntro.\r\n\r\n## Next\r\n")
+
     def test_missing_html_image_is_rejected(self):
         with self.assertRaises(release.ReleaseError):
             release.validate_docs(dict(self.files, **{"README.md": b'<img src="private/screenshot.png">'}))

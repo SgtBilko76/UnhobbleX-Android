@@ -6,7 +6,9 @@
 
 <p align="center"><img src="assets/readme/results.webp" width="100%" alt="Frame rates at the same moment of the same scene, Original PhysX against UnhobbleX. Metro: Last Light 16 against 245 fps (NVIDIA GPU PhysX 228). Metro 2033 15 against 133. Mafia II Classic 16 against 60 (UnhobbleX+ 90). Borderlands 2 37 against 73 (UnhobbleX+ 111). Cryostasis 11 against 125 (UnhobbleX+ 145)."></p>
 
-Many PhysX games from around 2010 run all their CPU physics effects, such as debris, fluids and cloth, on a single core. In heavy scenes that one core holds the whole game back. UnhobbleX spreads the same physics across your other cores, with the same effects.
+<p align="center"><a href="https://www.youtube.com/watch?v=Ij-DpQiO3Fw"><img src="assets/readme/video.webp" width="100%" alt="Watch the video on YouTube: Fixing the single core problem in PhysX"></a></p>
+
+Many PhysX games from around 2010 run all their CPU physics effects, such as debris, fluids and cloth, on a single core. In heavy scenes that one core holds the whole game back. UnhobbleX spreads the same physics across your other cores, with the same effects. [Watch the video](https://www.youtube.com/watch?v=Ij-DpQiO3Fw) for the whole story.
 
 **[Download the latest release](https://github.com/villevu/UnhobbleX/releases/latest)** (Windows 10/11)
 
