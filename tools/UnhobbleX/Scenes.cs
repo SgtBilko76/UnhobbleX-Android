@@ -83,10 +83,17 @@ namespace UnhobbleX
         const string TakesFolder = @"scripts\takes";
         // The files a scene or game setup script may use, in the layout of UnhobbleX-files (and the source tree).
         static readonly string[] SceneFiles = { "SceneCatalog.json", @"loader\PhysXLoader.dll", @"tools\SceneDisplay.ps1", @"tools\GamePaths.ps1",
-            @"tools\PhysXCallCapture.cs", @"tools\me_glass_asset.ps1", @"tools\me_quick_launch.ps1",
+            @"tools\PhysXCallCapture.cs", @"tools\me_glass_asset.ps1",
             @"scripts\FixPhysx_SceneLauncher.ps1", @"scripts\ArkhamGOTY_Benchmark_Direct_TEST.ps1", @"scripts\ArkhamCity_Benchmark.ps1",
             @"scripts\BL2_StressScene.ps1", @"scripts\BL2_EnableEnhanced.ps1", @"scripts\Cryo_TestScene.ps1", @"scripts\Mafia2_TestMode3.ps1",
             @"scripts\Metro_TestScene.ps1", @"scripts\ME_EnableEnhanced.ps1", @"scripts\ME_TestMode3.ps1" };
+        // The Mirror's Edge quick launch starts the game straight at a checkpoint by editing its start-up code in memory, which antivirus
+        // heuristics flag, so the downloads leave it out (REPOSITORY_ONLY in tools/release.py). A player can add it back from the repository:
+        // without it the Mirror's Edge scenes start at the main menu and the flyby benchmark is unavailable.
+        internal const string MeQuickLaunchFile = @"tools\me_quick_launch.ps1";
+        static readonly string[] OptionalSceneFiles = { MeQuickLaunchFile };
+        internal static bool HasMeQuickLaunch { get { string root = AppFiles.Root; return root != null && File.Exists(Path.Combine(root, MeQuickLaunchFile)); } }
+        internal const string MeQuickLaunchNote = "The flyby needs the optional Mirror's Edge quick launch, which the download leaves out. Save tools\\me_quick_launch.ps1 from the UnhobbleX repository into the UnhobbleX-files\\tools folder (README, Extras), then press Refresh.";
 
         // The scene scripts run from UnhobbleX-files (see AppFiles) where they are. They run with this process's rights, so an elevated panel
         // first copies them to a folder that only administrators can write: an unelevated program of the same user could otherwise swap a
@@ -111,6 +118,10 @@ namespace UnhobbleX
             // One copy per panel build: copies from earlier builds are removed (best effort; one in use by a running scene stays until next time).
             try { foreach (var old in Directory.GetDirectories(scenes)) if (!string.Equals(Path.GetFileName(old), id, StringComparison.OrdinalIgnoreCase)) try { Directory.Delete(old, true); } catch (Exception) { } } catch (Exception) { }
             var files = SceneFiles.ToList();
+            foreach (var file in OptionalSceneFiles) {
+                if (File.Exists(Path.Combine(AppFiles.Root, file))) files.Add(file);
+                else try { File.Delete(Path.Combine(dir, file)); } catch (Exception) { }   // taken out since an earlier copy
+            }
             string takes = Path.Combine(AppFiles.Root, TakesFolder);
             if (Directory.Exists(takes)) files.AddRange(Directory.GetFiles(takes, "*.json").Select(f => Path.Combine(TakesFolder, Path.GetFileName(f))));
             foreach (var file in files) {
@@ -602,8 +613,9 @@ namespace UnhobbleX
             bool supportsSsaa = SceneLauncher.SupportsMetroSsaa(scene);
             metroSsaaLabel.Visible = metroSsaaPicker.Visible = supportsSsaa;
             path.Text = g == null || g.Dir == null ? "Game not found. Locate it in Games / install, then press Refresh." : g.Dir;
+            bool meQuick = scene == null || scene.Game != "ME" || SceneLauncher.HasMeQuickLaunch;
             launch.Enabled = scene != null && g != null && g.Dir != null && !launchPending
-                && (runner == null || (runnerAppId == g.Def.AppId && g.Running));
+                && (runner == null || (runnerAppId == g.Def.AppId && g.Running)) && (meQuick || scene.Kind != "MEFlyby");
             launch.Text = runner != null && !launchPending && (g == null || !g.Running) ? "Finishing scene…"
                 : launchPending ? "Starting scene…" : g != null && g.Running ? "Restart into selected scene" : "Launch selected scene";
             setupNeeded = SetupNotice.Needed(g) && SelectedGame != null;
@@ -625,6 +637,8 @@ namespace UnhobbleX
             details.Text = scene.Name + "\n\n" + (scene.Verified ? (stress ? "Validated automatic combat scene" : "Confirmed direct launch") : "Experimental scene / encounter state")
                 + "\n\n" + scene.Description + (scene.Game == "Cryo" ? "\n\n1920 × 1080 titled window at the top left of the main display\nCPU PhysX, starts in UnhobbleX (Your mode shortcuts or Live monitor switch modes)\nKeeps running while the panel has the focus\nconfig.cfg and the added files are restored when the demo closes" : scene.Game == "ME" ? "\n\n1280 × 720 window\nIntro/menu skipped\nStarts in UnhobbleX+ with threaded CPU PhysX and stock effects\nSelect UnhobbleX Max for extra glass on punches, barges and takeoffs, held punches, and the 120° sweep\nEnable and configure UnhobbleX Max flight in Live monitor > Extra settings > Keyboard shortcuts\nYour mode shortcuts or Live monitor switch modes\nOriginal loader, private package, saves and settings restored on exit" : "\n\n1920 × 1080 window\nStartup logos skipped\nShown without foreground activation\nControl panel stays beside the game");
             if (scene.Kind == "MEFlyby") details.Text = scene.Name + "\n\n" + scene.Description + "\n\nNo input required.\n{display}";
+            if (!meQuick) details.Text = scene.Kind == "MEFlyby" ? scene.Name + "\n\n" + scene.Description + "\n\n" + SceneLauncher.MeQuickLaunchNote
+                : details.Text.Replace("Intro/menu skipped", "Starts at the main menu: load this chapter and checkpoint from Chapters yourself (your save must have reached it). The optional quick launch starts it directly; see the README's Extras section");
             if (stress) details.Text += "\n\nSix automatic weapon phases with repeated grenades and enemy waves. Results include FPS and actual PhysX activity. Keep the game unpaused; no input is required.";
             if (scene.Game == "Metro2033" || scene.Game == "MetroLL") details.Text = scene.Name + "\n\n" + (scene.Verified ? "Confirmed direct launch" : "Experimental scene / encounter state") + "\n\n" + scene.Description
                 + "\n\n1920 × 1080 window, Advanced PhysX on\nStarts in UnhobbleX (Live monitor switches modes)\nA safe-mode question after a forced close is answered No\nuser.cfg and saves (auto_save, chapter files) are restored when the game closes";

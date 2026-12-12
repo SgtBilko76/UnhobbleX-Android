@@ -229,6 +229,27 @@ class ReleaseContracts(unittest.TestCase):
         self.assertIn(b"Jolt Physics", both)
         self.assertIn(b"jolt licence text", both)
 
+    @unittest.skipUnless(release.os.name == "nt", "Windows release pipeline")
+    def test_repository_only_files_stay_out_of_the_build_and_source_package(self):
+        name = sorted(release.REPOSITORY_ONLY)[0]
+        (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / name).write_bytes(b"synthetic quick launch")
+        (self.root / release.MANIFEST).write_bytes(self.files[release.MANIFEST] + (name + "\n").encode())
+        with patch.object(release, "load_guard"), patch.object(release, "scan"), \
+                patch.object(release, "run", side_effect=release.ReleaseError("synthetic build failure")):
+            output = self.root / "candidate"
+            with self.assertRaises(release.ReleaseError):
+                release.prepare(self.root, output, "0.1.0-preview")
+        self.assertTrue((output / "source/README.md").is_file())
+        self.assertFalse((output / "source" / name).exists())
+        self.assertFalse((output / "private/build" / name).exists())
+
+    def test_repository_only_files_are_exported_but_not_shipped(self):
+        root = Path(__file__).resolve().parents[1]
+        listed = set(release.read_manifest((root / release.MANIFEST).read_bytes()))
+        self.assertTrue(release.REPOSITORY_ONLY <= listed, "The repository keeps the files the downloads leave out.")
+        self.assertFalse(release.REPOSITORY_ONLY & set(release.scene_files(root)), "The panel's required scene files include a repository-only file.")
+
     def test_privacy_failure_stops_without_printing_the_match(self):
         module = release.load_guard(Path(__file__).resolve().parents[1])
         token = ("ghp_" + "A" * 36).encode()

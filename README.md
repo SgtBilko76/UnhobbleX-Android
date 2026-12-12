@@ -101,6 +101,8 @@ Files, scripts and logs still use the internal mode names off, exact, enhanced a
 
 **Test scenes and Benchmarks:** repeatable testing runs. You don't need them to play. Some are experimental or need an existing save. They temporarily swap game files and settings and restore them on exit, so let a run finish cleaning up before starting another. Recording benchmark video needs ffmpeg.
 
+**Mirror's Edge test scenes:** these start at the game's main menu, so you load the chapter and checkpoint yourself. To start them right at the checkpoint and to run the flyby benchmark, save [me_quick_launch.ps1](https://github.com/villevu/UnhobbleX/blob/main/tools/me_quick_launch.ps1) into the `UnhobbleX-files\tools` folder. It isn't in the download because it briefly edits the game's start-up code in memory so the game accepts a starting map, and some antivirus programs flag that.
+
 ## Update and remove
 
 **Update:** close your games, extract the newer ZIP over your UnhobbleX folder (your `UnhobbleX-data` folder stays), run UnhobbleX.exe and use **UnhobbleX update** or the actions on the Games page.

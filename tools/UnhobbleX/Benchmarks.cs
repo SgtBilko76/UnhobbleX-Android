@@ -866,7 +866,9 @@ namespace UnhobbleX
                 c.TakeDescription+
                 "\n"+location+(gpu?"\n\n"+GpuNotice.Benchmarks:"");
             if(c.Flyby)description.Text=c.GameName+" · "+c.Name+"\n"+c.Scene.Description+"\nRecords "+BenchmarkChoice.FlybyWindow+" seconds after a "+BenchmarkChoice.FlybyWarmup+"-second warm-up from the first timed frame.\n"+location;
-            launch.Enabled=!IsBusy && game!=null && (LaunchAllowed==null || LaunchAllowed());
+            bool meQuick=c.Scene.Game!="ME" || SceneLauncher.HasMeQuickLaunch;
+            if(!meQuick)description.Text+=c.Flyby?"\n\n"+SceneLauncher.MeQuickLaunchNote:"\nStarts at the game's main menu: load this checkpoint from Chapters yourself. The optional quick launch starts it directly (README, Extras).";
+            launch.Enabled=!IsBusy && game!=null && (LaunchAllowed==null || LaunchAllowed()) && (meQuick || !c.Flyby);
             setupNeeded=SetupNotice.Needed(game);if(setupNeeded)SetupNotice.Update(setupNote,SetupNotice.Text(c.GameName,c.Manual?"this checkpoint run":"this benchmark"));
             if(setupNote.Visible!=setupNeeded)setupNote.Visible=setupNeeded;
             if(game!=null && game.Running)launch.Text="Restart game and record benchmark";else launch.Text="Run and record benchmark";

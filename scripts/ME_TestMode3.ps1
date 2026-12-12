@@ -76,8 +76,15 @@ if(-not (Test-Path -LiteralPath $exe)){throw "Mirror's Edge not found at $exe. P
 if(-not (Test-Path -LiteralPath $source)){throw 'Build loader\build.bat first.'}
 if((Hash $exe) -ne 'A0F653B63B299D5D3899B8B4FA6E4D47EEB390BF26B1F020710482EABFE297F0'){throw 'This preview supports only the inspected Mirror''s Edge executable.'}
 if(-not (Test-Path -LiteralPath $glassSource)){throw "Original glass package missing: $glassSource"}
+# The quick launch starts the game straight at the checkpoint. The downloads leave it out (antivirus heuristics flag its in-memory edit of the
+# game's start-up code) and a player may add it back; without it the game starts at its main menu and the player loads the checkpoint.
+$quickLaunch=Join-Path $UxRoot 'tools\me_quick_launch.ps1'
+$quick=Test-Path -LiteralPath $quickLaunch
+$checkpoints=@{'factory_p?LoadCheckpoint=Pursuit_chase'='Pirandello Kruger, checkpoint E';'Stormdrain_p?LoadCheckpoint=Container'='Jacknife, checkpoint B';'cranes_p?LoadCheckpoint=SP03_Office_01'='Heat, checkpoint B';'convoy_p?LoadCheckpoint=Atrium_soft_cp'='Kate, checkpoint E';'Scraper_p?LoadCheckpoint=Server_room'='The Shard, checkpoint F'}
+$checkpoint=if($checkpoints.ContainsKey($Map)){$checkpoints[$Map]}else{$Map}
+if($Flyby -and -not $quick){throw 'The Mirror''s Edge flyby needs the optional quick launch (tools\me_quick_launch.ps1), which the download leaves out. See the README''s Extras section.'}
 if($DryRun -and $Flyby){Write-Output "Validated Mirror's Edge flyby: $Map; mode $StartMode; $($display.Label); launcher limit $Seconds seconds."; return}
-if($DryRun){Write-Output "Validated executable. Preview starts $StartMode (CarpetTest selects Pro Max when starting Enhanced). Enhanced: threaded CPU PhysX with stock effects. Pro Max: $Bursts glass emitters per action, 350ms cooldown, held punches, the 120-degree sweep and no-clip flight. $Seconds seconds; ${Width}x${Height} window; $Map; protected restoration including private package."; return}
+if($DryRun){Write-Output "Validated executable. Preview starts $StartMode (CarpetTest selects Pro Max when starting Enhanced). Enhanced: threaded CPU PhysX with stock effects. Pro Max: $Bursts glass emitters per action, 350ms cooldown, held punches, the 120-degree sweep and no-clip flight. $Seconds seconds; ${Width}x${Height} window; $(if($quick){$Map}else{"main menu, then load $checkpoint"}); protected restoration including private package."; return}
 $run=Join-Path $(if(Test-Path -LiteralPath (Join-Path $UxRoot 'minisim')){Join-Path $UxRoot 'minisim\results'}else{Join-Path $(if($env:UNHOBBLEX_DATA){$env:UNHOBBLEX_DATA}else{Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UnhobbleX'}) 'results'}) ((Get-Date -Format 'yyyyMMdd-HHmmss')+'-me-mode3')
 New-Item -ItemType Directory -Path (Join-Path $run 'backups') -Force | Out-Null
 $glassGenerated=Join-Path $run 'PXPar_ImpactEffects.upk'
@@ -107,6 +114,24 @@ try {
             if(!$graphics.Contains('SystemSettings')){$graphics['SystemSettings']=[ordered]@{}}
             $graphics['SystemSettings']['PhysXEnhanced']='True'
         }
+        if(-not $quick){
+            # Without the quick launch the game gets no launch arguments: the window size and fullscreen come from these settings for this run.
+            if(!$graphics.Contains('SystemSettings')){$graphics['SystemSettings']=[ordered]@{}}
+            $graphics['SystemSettings']['ResX']=[string]$Width; $graphics['SystemSettings']['ResY']=[string]$Height
+            $graphics['SystemSettings']['Fullscreen']=if($display.Windowed){'False'}else{'True'}
+        }
+        # The game rebuilds TdEngine.ini from its defaults, and re-applies its compatibility bucket (1600x1200 fullscreen), when [IniVersion] does not
+        # hold the default inis' timestamps as it computes them now. It computes them with the current daylight-saving offset, so an ini written in
+        # summer is rebuilt in winter and the settings above would be lost. Today's stamps keep them; the personal files are restored afterwards.
+        $iniSources=@((Join-Path $gameRoot '..\Engine\Config\BaseEngine.ini'),(Join-Path $gameRoot '..\TdGame\Config\DefaultEngine.ini'))
+        if($graphics.Count -and @($iniSources | Where-Object {Test-Path -LiteralPath $_}).Count -eq 2){
+            $graphics['IniVersion']=[ordered]@{}
+            for($i=0;$i -lt 2;$i++){
+                $stamp=[IO.File]::GetLastWriteTimeUtc($iniSources[$i])
+                $shift=[TimeZoneInfo]::Local.GetUtcOffset([DateTime]::UtcNow)-[TimeZoneInfo]::Local.GetUtcOffset($stamp)
+                $graphics['IniVersion'][[string]$i]=([DateTimeOffset]::new($stamp).ToUnixTimeSeconds()+[long]$shift.TotalSeconds).ToString('0')+'.000000'
+            }
+        }
         if($graphics.Count){Set-UnhobbleXIniFile $tdEngine $graphics}
     }
     foreach($key in @('PXPAR_ALLOW280','PXPAR_ME_EFFECTS','PXPAR_ME_BURSTS','PXPAR_ME_CARPET_TEST','PXPAR_ME_PRIVATE_GLASS','PXPAR_ME_START_MODE','PXPAR')){$environment[$key]=[Environment]::GetEnvironmentVariable($key,'Process')}
@@ -123,14 +148,21 @@ try {
     if($CarpetTest){Write-Output 'Carpet smoke test: mount once, fly gently for one second, then look down to inspect the gas.'}
     Write-Output 'F6 = next available mode, F5 = previous mode. Close the game and keep this console open for restoration.'
     Write-Output "Recovery if interrupted: .\ME_TestMode3.ps1 -RestoreOnly '$run'"
-    Write-Output "Quick start: ${Width}x${Height} window, $Map, no startup movies."
-    try{$gameProcessId=& (Join-Path $UxRoot 'tools\me_quick_launch.ps1') -Exe $exe -Url $Map -Width $Width -Height $Height -Fullscreen:(!$display.Windowed)}
-    catch{throw "Protected quick launch failed. $($_.Exception.Message)"}
+    $limit=$Seconds   # (a validated parameter cannot be raised past its range)
+    if($quick){
+        Write-Output "Quick start: ${Width}x${Height} window, $Map, no startup movies."
+        try{$gameProcessId=& $quickLaunch -Exe $exe -Url $Map -Width $Width -Height $Height -Fullscreen:(!$display.Windowed)}
+        catch{throw "Protected quick launch failed. $($_.Exception.Message)"}
+    }else{
+        Write-Output "Mirror's Edge starts at its main menu (the optional quick launch is not installed). Load $checkpoint from Chapters; your save must have reached that chapter."
+        if($limit -gt 0){$limit+=120; Write-Output "The time limit includes 2 extra minutes for the menus: $limit seconds."}
+        $gameProcessId=(Start-Process -FilePath $exe -WorkingDirectory $gameRoot -PassThru).Id
+    }
     $process=Get-Process -Id ([int]$gameProcessId)
     if($Flyby){$null=$process.Handle} # Keep the process handle so ExitCode survives process exit.
     $process.Id | Set-Content -LiteralPath (Join-Path $run 'pid.txt')
     $timer=[Diagnostics.Stopwatch]::StartNew(); $shown=@{}
-    while(-not $process.HasExited -and ($Seconds -eq 0 -or $timer.Elapsed.TotalSeconds -lt $Seconds)){
+    while(-not $process.HasExited -and ($limit -eq 0 -or $timer.Elapsed.TotalSeconds -lt $limit)){
         $null=$process.WaitForExit(1000)
         $liveLog=Join-Path $gameRoot 'physx_loader.log'
         if(Test-Path -LiteralPath $liveLog){

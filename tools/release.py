@@ -32,6 +32,10 @@ MINIGAME_FILES = {
     "assets/branding/unhobblex.ico": "assets/branding/unhobblex.ico",
     JOLT_LICENSE: JOLT_LICENSE,
 }
+# Exported to the public repository but left out of both downloads, and so out of the build: the Mirror's Edge quick launch edits the game's
+# start-up code in memory, which antivirus heuristics flag in any archive that carries it. The panel treats it as optional
+# (OptionalSceneFiles in Scenes.cs); a player can add it back from the repository.
+REPOSITORY_ONLY = {"tools/me_quick_launch.ps1"}
 # Embedded resources that would make the panel write programs or scripts out of itself.
 PAYLOAD_SUFFIXES = (".dll", ".exe", ".ps1", ".psm1", ".cs", ".bat", ".cmd", ".py", ".js", ".vbs")
 
@@ -282,6 +286,7 @@ def stage_game(guard, build, private, exe, target, flag, label):
 
 def prepare(root, output, version, ref=None, standalone_exe=None):
     files, origin = snapshot(root, ref)
+    files = {name: data for name, data in files.items() if name not in REPOSITORY_ONLY}
     source_hash, inventory = fingerprint(files)
     numeric, informational = versions(version, source_hash)
     if os.name != "nt":
@@ -346,7 +351,8 @@ def prepare(root, output, version, ref=None, standalone_exe=None):
     shipped = app_files(build, standalone is not None)
     metadata = {"version": version, "file_version": numeric, "source_sha256": source_hash,
                 "source": origin, "public_documents": sorted(PUBLIC_DOCS),
-                "source_file_count": len(files), "executable_sha256": digest(panel.read_bytes()),
+                "source_file_count": len(files), "repository_only": sorted(REPOSITORY_ONLY),
+                "executable_sha256": digest(panel.read_bytes()),
                 "embedded_resource_count": len(resource_inputs(build)),
                 "app_file_count": len(shipped),
                 "standalone_exe_sha256": digest(standalone) if standalone else None,
