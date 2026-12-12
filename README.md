@@ -89,7 +89,7 @@ Files, scripts and logs still use the internal mode names off, exact, enhanced a
 
 **Is it safe to use online?** These are older games, and as far as I know none of them use competitive anti-cheat. UnhobbleX Max gives you unlimited ammo and flight, so maybe don't use it in co-op with other people.
 
-**Why does Windows warn about the download?** The builds aren't signed (I'm cheap). Download only from the Releases page and check the ZIP against `SHA256SUMS.txt` (see Troubleshooting).
+**Why does Windows warn about the download?** The builds aren't signed (I'm cheap). Download only from the Releases page and check the ZIP against `SHA256SUMS.txt` (see Troubleshooting). If it matches and Windows says "Windows protected your PC", click **More info**, then **Run anyway**. You only need to do this once.
 
 ## Extras
 
