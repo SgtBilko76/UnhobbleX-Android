@@ -1,8 +1,6 @@
 <p align="center"><img src="assets/readme/banner.webp" width="100%" alt="UnhobbleX: the UnhobbleX box sends work down eight lanes to eight busy CPU cores. Multithreaded CPU PhysX, up to 32 cores."></p>
 
-<p align="center"><img src="assets/readme/metro-last-light-comparison.webp" width="100%" alt="Metro: Last Light side by side in Original PhysX, UnhobbleX and NVIDIA GPU PhysX, with frame-rate charts below. Averages: 45, 247 and 233 fps"><br><sub>Metro: Last Light, the Revolution scene played back in sync: Original PhysX, UnhobbleX and NVIDIA's GPU PhysX.</sub></p>
-
-<p align="center"><img src="assets/readme/mafia-2-comparison.webp" width="49%" alt="Mafia II Classic's built-in PhysX benchmark in Original PhysX, UnhobbleX and UnhobbleX+. Averages: 22, 68 and 98 fps"> <img src="assets/readme/borderlands-2-comparison.webp" width="49%" alt="Borderlands 2, a recorded fight in The Fridge, in Original PhysX, UnhobbleX and UnhobbleX+. Averages: 48, 83 and 128 fps"><br><sub>Left: Mafia II Classic's built-in PhysX benchmark. Right: a recorded fight in Borderlands 2's The Fridge. Both in Original PhysX, UnhobbleX and the experimental UnhobbleX+. All recorded on the development PC (Ryzen 7 3700X).</sub></p>
+<p align="center"><img src="assets/readme/results.webp" width="100%" alt="Frame rates at the same moment of the same scene, Original PhysX against UnhobbleX. Metro: Last Light 16 against 245 fps (NVIDIA GPU PhysX 228). Metro 2033 15 against 133. Mafia II Classic 16 against 60 (UnhobbleX+ 90). Borderlands 2 37 against 73 (UnhobbleX+ 111). Cryostasis 11 against 125 (UnhobbleX+ 145)."></p>
 
 Many PhysX games from around 2010 run all their CPU physics effects, such as debris, fluids and cloth, on a single core. In heavy scenes that one core holds the whole game back. UnhobbleX spreads the same physics across your other cores, with the same effects.
 
